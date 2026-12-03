@@ -10,7 +10,7 @@ const CURRENT_DOMAIN = window.location.origin
 export const JWT_OVERRIDE = twconfig(
   '$TWOWOLVES_JWT_OVERRIDE',
   'VITE_JWT_OVERRIDE',
-  'INVALID_JWT'
+  ''
 )
 
 export const OIDC_AUTHORITY = twconfig(

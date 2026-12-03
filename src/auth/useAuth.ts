@@ -1,7 +1,8 @@
-import { OIDC_POST_LOGOUT_REDIRECT_URI } from '@/config/config'
+import { OIDC_POST_LOGOUT_REDIRECT_URI, OIDC_SCOPE, JWT_OVERRIDE } from '@/config/config'
 import type { IAuth } from '@/types/types'
 import { useAuth as useOIDCAuth } from 'react-oidc-context'
 import { useNavigate } from 'react-router-dom'
+import { jwtDecode, type JwtPayload } from 'jwt-decode';
 
 export const userIsAdmin = (roles: string[] | undefined): boolean => {
   if (!roles) return false
@@ -13,7 +14,58 @@ export const userIsSuperAdmin = (roles: string[] | undefined): boolean => {
   return roles.find((r) => r.match(/superadmin/)) !== undefined
 }
 
+export type JwtPayloadWithExtra = JwtPayload & {
+  roles?: string[]
+  name?: string,
+  email?: string
+}
+
+export const getAuthIfJWTOverride = () : IAuth|null => {
+
+  if ( typeof JWT_OVERRIDE !== 'undefined' && JWT_OVERRIDE != '' ) {
+
+    try {
+      const decoded = jwtDecode<JwtPayloadWithExtra>( JWT_OVERRIDE )
+      const roles: string[] = (decoded.roles as string[]) ?? []
+      const isAdmin = userIsAdmin(roles)
+      const isSuperAdmin = userIsSuperAdmin(roles)
+
+      return {
+        isAdmin,
+        isSuperAdmin,
+        isLoading: false,
+        isAuthenticated: true,
+        login: async () => {},
+        logout: async () => {},
+        user: {
+          access_token: JWT_OVERRIDE,
+          expires_at: decoded.exp ? new Date( decoded.exp * 1000) : new Date(),
+          scope: OIDC_SCOPE ? OIDC_SCOPE.split(' ') : [],
+          profile: {
+            sub: decoded.sub,
+            name: decoded.name,
+            email: decoded.email
+          }
+        }
+      }
+    } catch (err) {
+      console.error( `Unable to decode override JWT: ${err}`)
+      return null
+    }
+  }
+
+  return null
+}
+
+
 export const useAuth = (): IAuth => {
+
+  const overriddenAuth = getAuthIfJWTOverride();
+
+  if (overriddenAuth != null ) {
+    return overriddenAuth
+  }
+
   const auth = useOIDCAuth()
   if (!auth.isLoading && !auth.isAuthenticated && auth.user) {
     console.log('User is not authenticated, clearing storage and removing user.')

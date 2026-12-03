@@ -23,6 +23,7 @@ export const appVariant = {
             config: {
                 mapping: 'required',
                 relationships: 'fixed',
+                workbookComposition: 'tab-lookups',
                 relationshipPresentation: 'guided',
                 schemaChoices: [
                     {
@@ -54,7 +55,7 @@ export const appVariant = {
                         parentObjectTypeSlug: 'pam_site',
                         childObjectTypeSlug: 'pam_deployment',
                         parentMatchField: 'siteOrCruiseName',
-                        childMatchField: 'site',
+                        childMatchField: 'siteOrCruiseName',
                         predicate: 'has_parent',
                         existingParentPolicy: 'lookup',
                     },
@@ -99,7 +100,7 @@ export const appVariant = {
                         mapping: 'required',
                         optional: true,
                         role: 'child',
-                        relationshipFields: ['site', 'deploymentTitle'],
+                        relationshipFields: ['siteOrCruiseName', 'deploymentTitle'],
                     },
                     {
                         key: 'pam-recordings',
@@ -120,10 +121,10 @@ export const appVariant = {
                         },
                     },
                     {
-                        key: 'pam-analyses',
-                        label: 'Analysis array items',
-                        description: 'Rows are embedded in each deployment’s analyses array.',
-                        fileName: 'pam_analyses.csv',
+                        key: 'pam-quality-entries',
+                        label: 'Quality entry array items',
+                        description: 'Rows are embedded in each deployment’s qualityEntries array.',
+                        fileName: 'pam_quality_entries.csv',
                         typeSlug: 'pam_deployment',
                         typeKnown: true,
                         mapping: 'required',
@@ -132,7 +133,7 @@ export const appVariant = {
                         relationshipFields: ['deploymentTitle'],
                         arrayTarget: {
                             parentSourceKey: 'pam-deployment',
-                            arrayFieldPath: 'analyses',
+                            arrayFieldPath: 'qualityEntries',
                             parentMatchField: 'deploymentTitle',
                             rowMatchField: 'deploymentTitle',
                         },

@@ -15,7 +15,9 @@ export type CSVImportMapping = {
   externalId?: string
   description?: string
   dataColumns?: string[]
+  ignoredColumns?: string[]
   fieldMappings?: Record<string, string>
+  omitEmptyValues?: boolean
 }
 
 export type CSVSchemaField = {
@@ -226,7 +228,8 @@ export type CSVImportAdapterOptions = {
 
 export const isCSVImportMappingComplete = (
   headers: string[],
-  mapping: CSVImportMapping
+  mapping: CSVImportMapping,
+  relationshipFields: string[] = []
 ): boolean => {
   const mappedColumns = new Set(
     [
@@ -235,9 +238,12 @@ export const isCSVImportMappingComplete = (
       mapping.externalId,
       mapping.description,
       ...(mapping.dataColumns ?? []),
+      ...(mapping.ignoredColumns ?? []),
+      ...relationshipFields,
     ].filter((column): column is string => Boolean(column))
   )
-  return headers.every((header) => mappedColumns.has(header))
+  const dataColumns = new Set(mapping.dataColumns ?? [])
+  return headers.every((header) => mappedColumns.has(header) || !dataColumns.has(header))
 }
 
 export const isCSVSchemaMappingComplete = (
@@ -247,7 +253,7 @@ export const isCSVSchemaMappingComplete = (
   relationshipFields: string[] = [],
   branchSelections: Record<string, string> = {}
 ): boolean => {
-  if (!schema || !isCSVImportMappingComplete(headers, mapping)) return false
+  if (!schema || !isCSVImportMappingComplete(headers, mapping, relationshipFields)) return false
 
   const availablePaths = new Set(
     getCSVSchemaFields(schema, '', branchSelections).map((field) => field.path)
@@ -274,18 +280,27 @@ const findHeader = (headers: string[], names: string[]): string | undefined => {
   return names.map((name) => normalized.get(name)).find((header) => header !== undefined)
 }
 
-export const inferCSVImportMapping = (headers: string[]): CSVImportMapping => {
+export const inferCSVImportMapping = (
+  headers: string[],
+  schema?: JSONSchema6,
+  branchSelections: Record<string, string> = {}
+): CSVImportMapping => {
   const label = findHeader(headers, ['label', 'name', 'title'])
   const slug = findHeader(headers, ['slug', 'identifier', 'id'])
   const externalId = findHeader(headers, ['externalid', 'externalcode', 'uuid', 'id'])
   const description = findHeader(headers, ['description', 'summary', 'details'])
   const specialColumns = new Set([label, slug, externalId, description].filter(Boolean))
+  const schemaMappedColumns = new Set(
+    Object.keys(inferCSVSchemaFieldMappings(headers, schema, branchSelections))
+  )
   return {
     label,
     slug,
     externalId,
     description,
-    dataColumns: headers.filter((header) => !specialColumns.has(header)),
+    dataColumns: headers.filter(
+      (header) => !specialColumns.has(header) || schemaMappedColumns.has(header)
+    ),
   }
 }
 
@@ -328,30 +343,47 @@ const mappedFieldValue = (data: Record<string, unknown>, path: string | undefine
   return text || undefined
 }
 
+const parseArrayCellValue = (value: unknown): unknown => {
+  if (typeof value !== 'string' || !value.trim().startsWith('[')) return value
+  const parsed = JSON.parse(value)
+  return Array.isArray(parsed) ? parsed : value
+}
+
 const setMappedValue = (target: Record<string, unknown>, path: string, value: unknown): void => {
-  const segments = path.split('.')
-  const segment = segments.shift()
+  const [segment, ...segments] = path.split('.')
   if (!segment) return
   const isArray = segment.endsWith('[]')
   const key = isArray ? segment.slice(0, -2) : segment
-  if (segments.length === 0) {
-    target[key] = isArray ? [value] : value
-    return
-  }
   if (isArray) {
-    const previousItems = target[key]
-    const item =
-      Array.isArray(previousItems) &&
-        previousItems[0] !== null &&
-        typeof previousItems[0] === 'object' &&
-        !Array.isArray(previousItems[0])
-        ? (previousItems[0] as Record<string, unknown>)
-        : {}
-    target[key] = [item]
-    setMappedValue(item, segments.join('.'), value)
+    const values = parseArrayCellValue(value)
+    const arrayValues = Array.isArray(values) ? values : [values]
+    const existingItems = target[key]
+    const items = Array.isArray(existingItems) ? [...existingItems] : []
+    arrayValues.forEach((itemValue, index) => {
+      if (segments.length === 0) {
+        items[index] = itemValue
+        return
+      }
+      const currentItem = items[index]
+      const item =
+        currentItem !== null && typeof currentItem === 'object' && !Array.isArray(currentItem)
+          ? currentItem as Record<string, unknown>
+          : {}
+      items[index] = item
+      setMappedValue(item, segments.join('.'), itemValue)
+    })
+    target[key] = items
     return
   }
-  const nested = (target[key] ?? {}) as Record<string, unknown>
+  if (segments.length === 0) {
+    if (value !== null) target[key] = value
+    return
+  }
+  const current = target[key]
+  const nested =
+    current !== null && typeof current === 'object' && !Array.isArray(current)
+      ? current as Record<string, unknown>
+      : {}
   target[key] = nested
   setMappedValue(nested, segments.join('.'), value)
 }
@@ -369,10 +401,17 @@ const mapCSVRowToData = (
   const columns = new Set([...(dataColumns ?? []), ...relationshipFields, ...mappedRoleColumns])
   return Object.keys(mapping.fieldMappings ?? {}).length > 0
     ? [...columns].reduce<Record<string, unknown>>((mappedData, sourceColumn) => {
+      const sourceValue = row[sourceColumn]
+      if (
+        mapping.omitEmptyValues &&
+        (sourceValue === undefined || String(sourceValue).trim() === '')
+      ) {
+        return mappedData
+      }
       setMappedValue(
         mappedData,
         mapping.fieldMappings?.[sourceColumn] ?? sourceColumn,
-        row[sourceColumn] ?? ''
+        sourceValue ?? ''
       )
       return mappedData
     }, {})

@@ -11,6 +11,19 @@ export type ImportRowState = ImportCandidate<unknown> & {
     savedDocument?: IDocument
 }
 
+export const DEFAULT_IMPORT_BATCH_SIZE = 10
+
+const SERIAL_IMPORT_OBJECT_TYPE_SLUGS = new Set([
+    'pam_project',
+    'pam_site',
+    'pam_deployment',
+])
+
+export const getInitialImportBatchSize = (objectTypeSlug?: string): number =>
+    objectTypeSlug && SERIAL_IMPORT_OBJECT_TYPE_SLUGS.has(objectTypeSlug)
+        ? 1
+        : DEFAULT_IMPORT_BATCH_SIZE
+
 export const createImportRows = (documents: ImportCandidate<unknown>[]): ImportRowState[] =>
     documents.map((document) => ({
         ...document,

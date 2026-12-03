@@ -17,10 +17,13 @@ import type {
   CanonicalImportRecord,
   IDocumentImport,
   ImportCandidate,
+  ImportCompositeSourceAdapter,
   ImportSourceAdapter,
+  ImportWorkflowPolicy,
 } from '@/import/types'
 import SelectObjectTypeForImport from './select_object_type_for_import/index.tsx'
 import { SelectObjectTypeForImportTab } from './select_object_type_for_import/index.tsx'
+import { getInitialImportBatchSize } from '@/import/components/batch_import_state'
 import {
   filterImportEligibleRecords,
   canSkipImportTypeStep,
@@ -215,11 +218,14 @@ const RemoteSourceImport = ({
 
 export type IImportPageProps = {
   type: string
+  workflowPolicy?: ImportWorkflowPolicy
+  includeInImportAll?: boolean
   objectTypeSlug?: string
   objectSchemaSlug?: string
   label: string
   pluralLabel?: string
   sourceAdapter?: ImportSourceAdapter
+  compositeSourceAdapter?: ImportCompositeSourceAdapter
   objectType?: IObjectType
   csvSource?: boolean
   arraySource?: boolean
@@ -321,12 +327,24 @@ const ImportRecordsPage = ({
   ])
 
   const auth = useAuth()
-  const [selectedTab, setSelectedTab] = useState(
-    startAtImport && canSkipImportTypeStep(session) ? 'import' : csvSource ? 'type' : 'records'
-  )
-  useEffect(() => {
-    if (csvSource && startAtImport && canSkipImportTypeStep(session)) setSelectedTab('import')
-  }, [csvSource, session, startAtImport])
+  const canSkipTypeStep = canSkipImportTypeStep(session)
+  const [tabState, setTabState] = useState(() => ({
+    selectedTab:
+      startAtImport && canSkipTypeStep ? 'import' : csvSource ? 'type' : 'records',
+    canSkipTypeStep,
+  }))
+  if (tabState.canSkipTypeStep !== canSkipTypeStep) {
+    setTabState({
+      selectedTab:
+        csvSource && startAtImport && canSkipTypeStep ? 'import' : tabState.selectedTab,
+      canSkipTypeStep,
+    })
+  }
+  const selectedTab = tabState.selectedTab
+  const selectTab = (tabId: string) =>
+    setTabState((previous) =>
+      previous.selectedTab === tabId ? previous : { ...previous, selectedTab: tabId }
+    )
   const [activeDetailRoot, setActiveDetailRoot] = useState(sourceAdapter?.defaultDetailRoot)
   const getFullDoc = sourceAdapter
     ? ({
@@ -404,7 +422,7 @@ const ImportRecordsPage = ({
                   size="xs"
                   variant={selectedTab === step.id ? 'default' : 'outline'}
                   disabled={step.disabled}
-                  onClick={() => setSelectedTab(step.id)}
+                  onClick={() => selectTab(step.id)}
                 >
                   {step.label}
                 </Button>
@@ -420,7 +438,7 @@ const ImportRecordsPage = ({
               defaultContentClassName="h-full min-h-0 flex-1 overflow-auto py-3 flex-col gap-2"
               navClassName="hidden"
               selectedTab={selectedTab}
-              onChange={(tabId) => setSelectedTab(tabId)}
+              onChange={selectTab}
               tabs={[
                 ...(!csvSource
                   ? [
@@ -488,6 +506,7 @@ const ImportRecordsPage = ({
                         <ReconciliationReview
                           records={eligibleRecords}
                           objectTypeUuid={objectTypeForRecords.uuid}
+                          objectTypeSlug={objectTypeForRecords.slug}
                           token={auth.user?.access_token ?? ''}
                           reconciliations={session.reconciliations}
                           autoDiscover={csvSource && startAtImport}
@@ -557,6 +576,7 @@ const ImportRecordsPage = ({
                       {session.reconciliations && recordsToPersist.length > 0 && (
                         <BatchLoadDocuments
                           documents={recordsToPersist}
+                          initialBatchSize={getInitialImportBatchSize(objectTypeForRecords?.slug)}
                           executionBlocked={executionBlocked}
                           externalImportControl={externalImportControl}
                           startImportRequest={startImportRequest}
@@ -587,6 +607,7 @@ const ImportRecordsPage = ({
                                 const existingDocument = await fetchExistingDocumentBySlug({
                                   slug: doc.slug,
                                   objectTypeUuid: objectTypeForRecords.uuid,
+                                  objectTypeSlug: objectTypeForRecords.slug,
                                   token: auth.user?.access_token ?? '',
                                   signal,
                                 })

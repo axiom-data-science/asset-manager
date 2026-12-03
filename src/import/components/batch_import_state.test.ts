@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { applyBatchResults, createImportRows, importCandidateListKey } from './batch_import_state'
+import {
+    applyBatchResults,
+    createImportRows,
+    getInitialImportBatchSize,
+    importCandidateListKey,
+} from './batch_import_state'
 
 const documents = [
     {
@@ -13,6 +18,16 @@ const documents = [
 ]
 
 describe('batch import row state', () => {
+    it('serializes PAM document imports while keeping the default batch size for other types', () => {
+        expect(['pam_project', 'pam_site', 'pam_deployment'].map(getInitialImportBatchSize)).toEqual([
+            1,
+            1,
+            1,
+        ])
+        expect(getInitialImportBatchSize('other_type')).toBe(10)
+        expect(getInitialImportBatchSize()).toBe(10)
+    })
+
     it('uses record identity rather than array identity to detect document changes', () => {
         expect(importCandidateListKey(documents.map((document) => ({ ...document })))).toBe(
             importCandidateListKey(documents)

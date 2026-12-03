@@ -37,7 +37,11 @@ import {
   fetchDocumentsByDataFieldValues,
   fetchExistingImportDocuments,
 } from '../reconciliation_service'
-import { getDocumentImportProvenance, reconcileImportRecords } from '../reconciliation'
+import {
+  getDocumentImportProvenance,
+  getImportSlugCandidates,
+  reconcileImportRecords,
+} from '../reconciliation'
 import {
   persistImportRelationships,
   planImportRelationships,
@@ -76,9 +80,11 @@ import {
 } from '../csv_relationships'
 import { updateCSVImportSource } from '../csv_import_source_state'
 import { ImportWizard } from '../components/import_wizard'
+import ImportAllPage from './all'
 import { fetchRelationships, postRelationship } from '@/manage/relationship/services'
 import { useAuth } from '@/auth/useAuth'
-import type { ParsedWorkbookSheet } from '../workbook'
+import { composeWorkbookByTabLookups, type ParsedWorkbookSheet } from '../workbook'
+import { selectWorkbookSheets } from '../workbook_selection'
 
 const csvField = {
   id: 'csv-file',
@@ -86,7 +92,7 @@ const csvField = {
   description: 'Upload CSV files to preview and import them as independent sources.',
 } as IFieldInputProps['field']
 
-type CSVImportSource = {
+export type CSVImportSource = {
   sourceId: string
   config: CSVImportSourceConfig
   role: CSVImportSourceRole
@@ -137,6 +143,7 @@ export type CSVImportSchemaChoice = {
 export type CSVImportViewConfig = {
   mapping: 'required' | 'assumed'
   relationships: 'user-configured' | 'fixed'
+  workbookComposition?: 'tab-lookups'
   relationshipPresentation?: 'detailed' | 'guided'
   knownObjectTypeSlug?: string
   relationshipFields?: string[]
@@ -235,7 +242,7 @@ const SchemaFieldOptionView = ({ title, path, required }: ISelectOptionProps): R
   </div>
 )
 
-const CSVSourceEditor = ({
+export const CSVSourceEditor = ({
   source,
   sources,
   onChange,
@@ -817,6 +824,10 @@ const CSVSourceEditor = ({
                     nextMapping.dataColumns = (nextMapping.dataColumns ?? []).filter(
                       (column) => column !== header.key
                     )
+                    const ignoredColumns = new Set(nextMapping.ignoredColumns ?? [])
+                    if (role === 'ignore') ignoredColumns.add(header.key)
+                    else ignoredColumns.delete(header.key)
+                    nextMapping.ignoredColumns = Array.from(ignoredColumns)
                     if (role === 'data') nextMapping.dataColumns.push(header.key)
                     if (role !== 'ignore' && role !== 'data') nextMapping[role] = header.key
                     if (role === 'ignore') {
@@ -939,8 +950,13 @@ const CSVSourceImportPanel = ({
   const [isDetailsOpen, setIsDetailsOpen] = useState(false)
   const [duplicateCheckError, setDuplicateCheckError] = useState<string>()
   const auth = useAuth()
+  const hasReportedObjectType = useRef(false)
   const handlePanelObjectTypeSelected = useCallback(
-    (objectType: IObjectType | undefined) => onObjectTypeSelected(source.sourceId, objectType),
+    (objectType: IObjectType | undefined) => {
+      if (!objectType && !hasReportedObjectType.current) return
+      if (objectType) hasReportedObjectType.current = true
+      onObjectTypeSelected(source.sourceId, objectType)
+    },
     [onObjectTypeSelected, source.sourceId]
   )
   const handleImportAttemptComplete = useCallback(
@@ -967,7 +983,13 @@ const CSVSourceImportPanel = ({
   ])
 
   useEffect(() => {
-    if (!loaded || session.records !== loaded.records || !session.schema || isValidationComplete(session))
+    if (
+      !loaded ||
+      loaded.records.length === 0 ||
+      session.records !== loaded.records ||
+      !session.schema ||
+      isValidationComplete(session)
+    )
       return
     setValidationResults(validateCSVRecords(loaded.records, session.schema))
   }, [loaded, session, setValidationResults])
@@ -989,12 +1011,13 @@ const CSVSourceImportPanel = ({
     void fetchExistingImportDocuments({
       records: session.records,
       objectTypeUuid: objectType.uuid,
+      objectTypeSlug: objectType.slug,
       token,
       signal: controller.signal,
     }).then((existingDocuments) => {
       if (controller.signal.aborted) return
       setDuplicateCheckError(undefined)
-      setReconciliations(reconcileImportRecords(session.records, existingDocuments))
+      setReconciliations(reconcileImportRecords(session.records, existingDocuments, objectType.slug))
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return
       setDuplicateCheckError(error instanceof Error ? error.message : String(error))
@@ -1077,9 +1100,9 @@ const CSVSourceImportPanel = ({
           ) : duplicateCount > 0 ? (
             <span>{duplicateCount} ambiguous; review details</span>
           ) : session.reconciliations ? (
-            <span className="text-gray-500">None found</span>
+            <span className="text-gray-500 m-1 bg-slate-100 p-1 text-[10px] border-2 rounded-md border-green-400 border-dashed">None found</span>
           ) : (
-            <span className="text-gray-500">Not checked</span>
+            <span className="text-gray-500 m-1 bg-slate-100 p-1 text-[10px] border-2 rounded-md border-red-400 border-dashed">Not checked</span>
           )}
         </div>
         <div role="cell" className="flex justify-start xl:justify-end">
@@ -1183,6 +1206,9 @@ const CSVImportPage = ({
   const [importRequest, setImportRequest] = useState(0)
   const autoLinkedImportRequest = useRef(0)
   const [sessionImportStarted, setSessionImportStarted] = useState(false)
+  const [sharedImportStarted, setSharedImportStarted] = useState(false)
+  const [sharedExecutionStarted, setSharedExecutionStarted] = useState(false)
+  const [sharedImportActive, setSharedImportActive] = useState(false)
   const [pendingWorkbook, setPendingWorkbook] = useState<{
     fileName: string
     sheets: ParsedWorkbookSheet[]
@@ -1318,7 +1344,8 @@ const CSVImportPage = ({
         getCSVSourceBranchSelections(source)
       )
     ) return false
-    return validateCSVRecords(records, schema).every(({ result }) => result.isValid)
+    const validationResults = validateCSVRecords(records, schema)
+    return validationResults.every(({ result }) => result.isValid)
   }
   const documentSourcesInDependencyOrder = useMemo(
     () => getCSVDocumentSourcesInDependencyOrder(sources),
@@ -1348,8 +1375,7 @@ const CSVImportPage = ({
           if (
             source.selectedObjectTypeUuid === objectType?.uuid &&
             source.typeSlug === objectType?.slug
-          )
-            return source
+          ) return source
           const typeSlug = objectType?.slug ?? source.typeSlug
           const selectedType = objectType ?? contextState.object_type_by_slug[typeSlug]
           const selectedSchema = selectedType
@@ -1359,7 +1385,7 @@ const CSVImportPage = ({
           const schema = source.arrayTarget
             ? getCSVArrayItemSchema(selectedSchema, source.arrayTarget.arrayFieldPath)
             : selectedSchema
-          return {
+          const nextSource = {
             ...source,
             selectedObjectTypeUuid: objectType?.uuid,
             typeSlug,
@@ -1383,6 +1409,7 @@ const CSVImportPage = ({
             }),
             startAtImport: false,
           }
+          return nextSource
         })
       )
     },
@@ -1690,7 +1717,108 @@ const CSVImportPage = ({
       ({ status, action }) => status !== 'ambiguous' && action !== undefined && action !== 'ignore'
     ).length
   }, 0)
+  const importReadinessIssues = documentSourcesInDependencyOrder.flatMap((source) => {
+    const session = importSessions[source.sourceId]
+    if (!source.startAtImport) {
+      const schema = getSourceSchema(source)
+      const loadedRecords = loadedSourceRecords[source.sourceId]?.records
+      if (!schema) return [`${source.fileName}: no schema is loaded for ${source.typeSlug}.`]
+      if (!loadedRecords) return [`${source.fileName}: prepare this source again.`]
+      if (loadedRecords.length === 0) return [`${source.fileName}: no records were prepared.`]
 
+      const availablePaths = new Set(
+        getCSVSchemaFields(schema, '', getCSVSourceBranchSelections(source)).map(
+          ({ path }) => path
+        )
+      )
+      const passthroughColumns = new Set(
+        [
+          source.mapping.label,
+          source.mapping.slug,
+          source.mapping.externalId,
+          source.mapping.description,
+          ...source.relationshipFields,
+        ].filter((column): column is string => Boolean(column))
+      )
+      const invalidFieldMappings = (source.mapping.dataColumns ?? []).flatMap((column) => {
+        if (passthroughColumns.has(column)) return []
+        const path = source.mapping.fieldMappings?.[column]
+        if (!path) return [`${column} (no schema field selected)`]
+        return availablePaths.has(path) ? [] : [`${column} (${path} is not in the schema)`]
+      })
+      if (invalidFieldMappings.length > 0) {
+        return [
+          `${source.fileName}: correct these schema field mappings: ${invalidFieldMappings.join(', ')}.`,
+        ]
+      }
+
+      const invalidRecords = validateCSVRecords(loadedRecords, schema).filter(
+        ({ result }) => !result.isValid
+      )
+      if (invalidRecords.length > 0) {
+        const firstErrors = invalidRecords[0].result.errors.slice(0, 2).join('; ')
+        return [
+          `${source.fileName}: ${invalidRecords.length} record(s) fail schema validation${firstErrors ? ` (${firstErrors})` : ''}.`,
+        ]
+      }
+
+      return [
+        `${source.fileName}: passed mapping and schema checks but was not marked ready; go back to CSV sources and prepare the import again.`,
+      ]
+    }
+    if (!session) return [`${source.fileName}: prepare this source again.`]
+    if (!isValidationComplete(session)) return [`${source.fileName}: validation is still pending.`]
+    const invalidCount = Object.values(session.validationResults).filter(
+      ({ isValid }) => !isValid
+    ).length
+    if (invalidCount > 0) {
+      return [`${source.fileName}: correct ${invalidCount} invalid record(s).`]
+    }
+    if (!session.reconciliations) {
+      return [`${source.fileName}: duplicate review is still pending.`]
+    }
+    const unresolvedDuplicateCount = session.reconciliations.filter(
+      ({ status, action }) => status === 'ambiguous' || action === undefined
+    ).length
+    return unresolvedDuplicateCount > 0
+      ? [`${source.fileName}: resolve ${unresolvedDuplicateCount} duplicate decision(s).`]
+      : []
+  })
+  const unresolvedParentMatchCount = resolvedCSVRelationshipPlans.filter(
+    ({ status }) => status !== 'ready'
+  ).length
+  if (unresolvedParentMatchCount > 0) {
+    importReadinessIssues.push(
+      `Resolve ${unresolvedParentMatchCount} parent match(es) before importing.`
+    )
+  }
+  if (readySessionRecordCount === 0) {
+    importReadinessIssues.push('No records are currently selected to import.')
+  }
+  const sharedSourceRevision = JSON.stringify({
+    sources: sources.map((source) => ({
+      sourceId: source.sourceId,
+      typeSlug: source.typeSlug,
+      selectedObjectTypeUuid: source.selectedObjectTypeUuid,
+      schemaChoiceValue: source.schemaChoiceValue,
+      role: source.role,
+      arrayTarget: source.arrayTarget,
+      config: source.config,
+      mapping: source.mapping,
+      relationshipFields: source.relationshipFields,
+      relationshipRule: source.relationshipRule,
+      schema: source.adapter.schema,
+    })),
+    ignoredRows: [...ignoredRelationshipRows].sort(),
+  })
+  const sharedHandoffMessage = (
+    sessionImportStarted || completedSourceIds.size > 0 || relationshipResults.length > 0
+      ? 'Start the shared workflow before writing from CSV; completed CSV results stay in this workflow.'
+      : !canImportCleanSession || readySessionRecordCount === 0
+        ? 'Complete required mappings, validation, and duplicate review in CSV before using the shared workflow.'
+        : undefined
+  )
+  const canUseSharedImport = sharedHandoffMessage === undefined
   useEffect(() => {
     if (!import.meta.env.DEV) return
     console.groupCollapsed('[CSV relationship planner] updated')
@@ -1722,14 +1850,31 @@ const CSVImportPage = ({
       const sourceIds = new Set(sources.map((source) => source.adapter.id))
       return [
         ...current.filter((source) => !sourceIds.has(source.sourceAdapter.id)),
-        ...sources.map((source) => ({
-          type: source.typeSlug,
-          label: source.config.label,
-          sourceAdapter: source.adapter,
-        })),
+        ...sources.map((source) => {
+          const objectType = source.selectedObjectTypeUuid
+            ? contextState.object_type_by_uuid[source.selectedObjectTypeUuid]
+            : contextState.object_type_by_slug[source.typeSlug]
+          const typeKey = objectType?.uuid ?? source.typeSlug
+          const adapter = {
+            ...source.adapter,
+            discover: async (options: Parameters<ImportSourceAdapter['discover']>[0]) => {
+              const candidates = await source.adapter.discover(options)
+              return candidates.filter((candidate) =>
+                !ignoredRelationshipRows.has(
+                  `${typeKey}:${candidate.provenance.sourceId}:${candidate.provenance.externalId}`
+                )
+              )
+            },
+          }
+          return {
+            type: source.typeSlug,
+            label: source.config.label,
+            sourceAdapter: adapter,
+          }
+        }),
       ]
     })
-  }, [setUploadedImportSources, sources])
+  }, [contextState.object_type_by_slug, contextState.object_type_by_uuid, ignoredRelationshipRows, setUploadedImportSources, sources])
 
   const addSource = (
     fileData: string,
@@ -1754,19 +1899,23 @@ const CSVImportPage = ({
     sourceSequence.current += 1
     const sourceId = createSourceId(typeSlug, sourceSequence.current, sourceConfig.key)
     const headers = parsed.headers.map((header) => header.key)
-    const inferredMapping = inferCSVImportMapping(headers)
+    const mappingSchema = sourceConfig.arrayTarget
+      ? getCSVArrayItemSchema(existingSchema, sourceConfig.arrayTarget.arrayFieldPath)
+      : existingSchema
+    const branchSelections = getCSVSourceBranchSelections(choiceSource)
+    const inferredMapping = inferCSVImportMapping(headers, mappingSchema, branchSelections)
     const mapping =
       sourceConfig.mapping === 'assumed'
         ? { ...inferredMapping, dataColumns: headers }
         : inferredMapping
-    const mappingSchema = sourceConfig.arrayTarget
-      ? getCSVArrayItemSchema(existingSchema, sourceConfig.arrayTarget.arrayFieldPath)
-      : existingSchema
+    if (workbookFileName && viewConfig.workbookComposition === 'tab-lookups') {
+      mapping.omitEmptyValues = true
+    }
     mapping.fieldMappings = Object.fromEntries(
       Object.entries(inferCSVSchemaFieldMappings(
         mapping.dataColumns ?? [],
         mappingSchema,
-        getCSVSourceBranchSelections(choiceSource)
+        branchSelections
       )).filter(([, fieldPath]) => fieldPath !== sourceConfig.schemaChoice?.valuePath)
     )
     const adapter = createCSVImportAdapter({
@@ -1810,6 +1959,7 @@ const CSVImportPage = ({
     ])
     setActiveSourceId(sourceId)
     setUploadKey((key) => key + 1)
+    if (!configuredSource && !uploadMultipleFiles) setActiveWizardStep('mapping')
   }
 
   const handleWorkbookSelected = async (file?: File) => {
@@ -1822,7 +1972,11 @@ const CSVImportPage = ({
     setSelectedWorkbookTypes({})
     try {
       const { parseWorkbookFile } = await import('../workbook')
-      const sheets = await parseWorkbookFile(file)
+      const parsedSheets = await parseWorkbookFile(file)
+      const sheets =
+        viewConfig.workbookComposition === 'tab-lookups'
+          ? composeWorkbookByTabLookups(parsedSheets)
+          : parsedSheets
       if (sheets.length === 0) throw new Error('The workbook has no worksheets with headers.')
       setPendingWorkbook({ fileName: file.name, sheets })
       setActiveWorkbookFileName(file.name)
@@ -1843,15 +1997,21 @@ const CSVImportPage = ({
         sourceConfig.key === csvFileNameToTypeSlug(sheetFileName)
     )
     const sourceConfig = configuredSource ?? resolveCSVImportSourceConfig(effectiveViewConfig, sheetFileName)
+    const workbookSourceConfig =
+      viewConfig.workbookComposition === 'tab-lookups'
+        ? { ...sourceConfig, schemaChoice: undefined }
+        : sourceConfig
     const selectedTypeUuid = selectedWorkbookTypes[sheetName]
-    if (selectedTypeUuid === undefined) return sourceConfig
+    if (selectedTypeUuid === undefined) return workbookSourceConfig
     const selectedType = selectedTypeUuid
       ? contextState.object_type_by_uuid[selectedTypeUuid]
       : undefined
     return {
-      ...sourceConfig,
+      ...workbookSourceConfig,
       typeSlug: selectedType?.slug ?? (
-        sourceConfig.arrayTarget ? sourceConfig.typeSlug : csvFileNameToTypeSlug(sheetFileName)
+        workbookSourceConfig.arrayTarget
+          ? workbookSourceConfig.typeSlug
+          : csvFileNameToTypeSlug(sheetFileName)
       ),
       typeKnown: Boolean(selectedType),
     }
@@ -1867,8 +2027,7 @@ const CSVImportPage = ({
 
   const addSelectedWorkbookSheets = () => {
     if (!pendingWorkbook) return
-    for (const sheet of pendingWorkbook.sheets) {
-      if (!selectedWorkbookSheets.has(sheet.name)) continue
+    for (const sheet of selectWorkbookSheets(pendingWorkbook.sheets, selectedWorkbookSheets)) {
       const sheetFileName = `${sheet.name}.csv`
       addSource(
         sheet.text,
@@ -1920,6 +2079,52 @@ const CSVImportPage = ({
   const updateSource = (sourceId: string, update: Partial<CSVImportSource>) => {
     setCompletedSourceIds(new Set())
     setSources((current) => updateCSVImportSource(current, sourceId, update))
+  }
+
+  const getObjectTypeMatchFields = (typeSlug?: string): string[] => {
+    if (!typeSlug) return []
+    const objectType = contextState.object_type_by_slug[typeSlug]
+    const schema = objectType
+      ? (contextState.object_schema_defaults_by_object_type_uuid[objectType.uuid]
+        ?.json_schema as JSONSchema6 | undefined)
+      : undefined
+    return Array.from(new Set([
+      'uuid',
+      'slug',
+      'label',
+      ...getCSVSchemaFields(schema, '', {}).map(({ path }) => path),
+    ]))
+  }
+
+  const updateChildRelationshipRule = (
+    source: CSVImportSource,
+    relationshipRule?: ImportRelationshipRule
+  ) => {
+    const relationshipFields = relationshipRule
+      ? relationshipRule.childMatchField && !source.relationshipFields.includes(relationshipRule.childMatchField)
+        ? [...source.relationshipFields, relationshipRule.childMatchField]
+        : source.relationshipFields
+      : source.config.relationshipFields ?? []
+    const selectedType = source.selectedObjectTypeUuid
+      ? contextState.object_type_by_uuid[source.selectedObjectTypeUuid]
+      : contextState.object_type_by_slug[source.typeSlug]
+    updateSource(source.sourceId, {
+      relationshipRule,
+      relationshipFields,
+      adapter: createCSVImportAdapter({
+        id: source.sourceId,
+        label: csvFileNameToTypeLabel(source.fileName),
+        text: source.fileText,
+        mapping: source.mapping,
+        relationshipFields,
+        relationshipRules: relationshipRule ? [relationshipRule] : undefined,
+        arrayTarget: source.arrayTarget,
+        fixedFields: getCSVSourceFixedFields(source),
+        fieldMappings: source.arrayTarget ? undefined : selectedType?.data?.field_mappings,
+        sourceKey: source.config.key,
+        schema: source.adapter.schema,
+      }),
+    })
   }
 
   const updateRelationshipRule = (rule: ImportRelationshipRule) => {
@@ -2105,6 +2310,18 @@ const CSVImportPage = ({
         ...current,
         [activeSource.sourceId]: { candidates, records },
       }))
+      const preparedRecordsBySourceId = new Map(
+        loadedSources.map(({ source, records: loadedRecords }) => [source.sourceId, loadedRecords])
+      )
+      preparedRecordsBySourceId.set(activeSource.sourceId, records)
+      setSources((current) =>
+        current.map((source) => {
+          const preparedRecords = preparedRecordsBySourceId.get(source.sourceId)
+          return preparedRecords
+            ? { ...source, startAtImport: canSourceStartAtImport(source, preparedRecords) }
+            : source
+        })
+      )
       activeSession.resetSession()
       activeSession.setCandidates(candidates)
       activeSession.setRecords(records)
@@ -2144,6 +2361,7 @@ const CSVImportPage = ({
         const documents = await fetchExistingImportDocuments({
           records,
           objectTypeUuid: objectType.uuid,
+          objectTypeSlug: objectType.slug,
           token: auth.user?.access_token ?? '',
         })
         const documentsBySlug = new Map(documents.map((document) => [document.slug, document]))
@@ -2157,7 +2375,9 @@ const CSVImportPage = ({
         for (const record of records) {
           const document =
             documentsByExternalId.get(record.provenance.externalId) ??
-            documentsBySlug.get(record.slug)
+            getImportSlugCandidates(record.slug, objectType.slug)
+              .map((slug) => documentsBySlug.get(slug))
+              .find((candidate) => candidate !== undefined)
           if (document) {
             documentUuids.set(
               relationshipDocumentKey({
@@ -2250,6 +2470,45 @@ const CSVImportPage = ({
     autoLinkedImportRequest.current = importRequest
     void linkCSVRelationships()
   }, [completedSourceIds, documentSourcesInDependencyOrder, importRequest, linkCSVRelationships])
+
+  if (sharedImportStarted) {
+    return (
+      <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
+        <div className="flex shrink-0 items-center gap-3 border-b px-4 py-2">
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={sharedExecutionStarted || sharedImportActive}
+            onClick={() => {
+              setSharedImportStarted(false)
+              setActiveWizardStep('mapping')
+            }}
+          >
+            Back to CSV mapping
+          </Button>
+          {sharedExecutionStarted && (
+            <span className="text-sm text-gray-600" role="status">
+              Mapping is locked after shared execution starts so completed import results are preserved.
+            </span>
+          )}
+        </div>
+        <div className="min-h-0 flex-1">
+          <ImportAllPage
+            key={sharedSourceRevision}
+            pageTitle="Import mapped CSV sources"
+            sourceIds={[]}
+            uploadedSourceIds={sources.map(({ sourceId }) => sourceId)}
+            includeUploadedSources
+            relationshipPlanOverrides={resolvedCSVRelationshipPlans.filter(
+              (plan) => plan.status === 'ready' && plan.parent !== undefined
+            )}
+            onExecutionStarted={() => setSharedExecutionStarted(true)}
+            onActivityChange={setSharedImportActive}
+          />
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden p-4">
@@ -2656,6 +2915,41 @@ const CSVImportPage = ({
             )}
           </section>
 
+          {viewConfig.relationships === 'fixed' &&
+            (viewConfig.relationshipRules?.length ?? 0) > 0 && (
+              <section
+                className="mb-3 border bg-slate-50 p-3 text-sm"
+                aria-label="Configured relationships"
+              >
+                <h2 className="font-semibold">Configured relationships</h2>
+                <p className="mt-1 text-gray-600">
+                  These fields define the links for this import. After importing the documents,
+                  review the matches and choose Link relationships; there is no separate
+                  assignment step.
+                </p>
+                <ul className="mt-2 list-inside list-disc">
+                  {viewConfig.relationshipRules?.map((rule) => {
+                    const parentLabel =
+                      viewConfig.sourceConfigs?.find(
+                        ({ typeSlug }) => typeSlug === rule.parentObjectTypeSlug
+                      )?.label ?? rule.parentObjectTypeSlug
+                    const childLabel =
+                      viewConfig.sourceConfigs?.find(
+                        ({ typeSlug }) => typeSlug === rule.childObjectTypeSlug
+                      )?.label ?? rule.childObjectTypeSlug
+                    return (
+                      <li
+                        key={`${rule.parentObjectTypeSlug}-${rule.childObjectTypeSlug}-${rule.predicate}`}
+                      >
+                        {parentLabel} ({rule.parentMatchField ?? 'identity'}) {'→'} {childLabel}{' '}
+                        ({rule.childMatchField ?? 'identity'})
+                      </li>
+                    )
+                  })}
+                </ul>
+              </section>
+            )}
+
           {sources.length > 0 && (
             <section className="pb-4" aria-label="CSV sources">
               <details
@@ -2771,7 +3065,105 @@ const CSVImportPage = ({
                         </select>
                       </label>
                       {source.role === 'child' && (
-                        <span className="bg-slate-100 px-2 py-1 text-xs">Child document</span>
+                        <>
+                          <span className="bg-slate-100 px-2 py-1 text-xs">Child document</span>
+                          {viewConfig.relationships === 'user-configured' && (
+                            <div className="basis-full pt-3 text-sm">
+                              <p className="mb-2 text-gray-600">
+                                Look up a saved parent without uploading a parent CSV.
+                              </p>
+                              <div className="grid gap-3 md:grid-cols-3">
+                                <label className="flex flex-col gap-1">
+                                  <span className="font-medium">Parent object type</span>
+                                  <select
+                                    aria-label="Parent object type"
+                                    value={
+                                      source.relationshipRule?.existingParentPolicy === 'lookup'
+                                        ? source.relationshipRule.parentObjectTypeSlug
+                                        : ''
+                                    }
+                                    onChange={(event) => {
+                                      const objectType = contextState.object_type_by_slug[event.target.value]
+                                      const sameParent =
+                                        objectType?.slug === source.relationshipRule?.parentObjectTypeSlug
+                                      updateChildRelationshipRule(
+                                        source,
+                                        objectType
+                                          ? {
+                                            parentObjectTypeSlug: objectType.slug,
+                                            childObjectTypeSlug: source.typeSlug,
+                                            parentMatchField: sameParent
+                                              ? source.relationshipRule?.parentMatchField ?? ''
+                                              : '',
+                                            childMatchField: sameParent
+                                              ? source.relationshipRule?.childMatchField ?? ''
+                                              : '',
+                                            predicate: source.relationshipRule?.predicate || 'has_parent',
+                                            existingParentPolicy: 'lookup',
+                                          }
+                                          : undefined
+                                      )
+                                    }}
+                                    className="border px-2 py-1"
+                                  >
+                                    <option value="">Select saved parent type</option>
+                                    {contextState.object_type.map((objectType) => (
+                                      <option key={objectType.uuid} value={objectType.slug}>
+                                        {objectType.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                                {source.relationshipRule?.existingParentPolicy === 'lookup' && (
+                                  <>
+                                    <label className="flex flex-col gap-1">
+                                      <span className="font-medium">Parent match field</span>
+                                      <select
+                                        aria-label="Parent match field"
+                                        value={source.relationshipRule.parentMatchField ?? ''}
+                                        onChange={(event) =>
+                                          updateChildRelationshipRule(source, {
+                                            ...source.relationshipRule!,
+                                            parentMatchField: event.target.value,
+                                          })
+                                        }
+                                        className="border px-2 py-1"
+                                      >
+                                        <option value="">Select a field</option>
+                                        {getObjectTypeMatchFields(
+                                          source.relationshipRule.parentObjectTypeSlug
+                                        ).map((field) => (
+                                          <option key={field} value={field}>{field}</option>
+                                        ))}
+                                      </select>
+                                    </label>
+                                    <label className="flex flex-col gap-1">
+                                      <span className="font-medium">Child match field</span>
+                                      <select
+                                        aria-label="Child match field"
+                                        value={source.relationshipRule.childMatchField ?? ''}
+                                        onChange={(event) =>
+                                          updateChildRelationshipRule(source, {
+                                            ...source.relationshipRule!,
+                                            childMatchField: event.target.value,
+                                          })
+                                        }
+                                        className="border px-2 py-1"
+                                      >
+                                        <option value="">Select a field</option>
+                                        {source.parsed.headers.map((header) => (
+                                          <option key={header.key} value={header.key}>
+                                            {header.key}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </label>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </>
                       )}
                       {source.role === 'parent' && (
                         <span className="bg-slate-100 px-2 py-1 text-xs">Parent document</span>
@@ -3194,6 +3586,18 @@ const CSVImportPage = ({
               </span>
             </div>
             <div className="flex items-center gap-2">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canUseSharedImport}
+                title={sharedHandoffMessage}
+                onClick={() => {
+                  setSharedExecutionStarted(false)
+                  setSharedImportStarted(true)
+                }}
+              >
+                Use shared import flow
+              </Button>
               {cleanImportControlActive && (
                 <Button
                   size="xs"
@@ -3222,6 +3626,18 @@ const CSVImportPage = ({
               </Button>
             </div>
           </div>
+          {!canUseSharedImport && (
+            <div className="mb-2 text-sm text-gray-600" role="status">
+              <p>{sharedHandoffMessage}</p>
+              {importReadinessIssues.length > 0 && (
+                <ul className="mt-1 list-inside list-disc">
+                  {importReadinessIssues.map((issue) => (
+                    <li key={issue}>{issue}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           {resolvedRelationshipRules.length > 0 && (
             <section className="mb-3 border-b pb-3" aria-label="CSV relationship review">
               <div className="flex flex-wrap items-center gap-3 text-sm">

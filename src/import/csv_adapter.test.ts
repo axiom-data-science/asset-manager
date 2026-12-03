@@ -25,18 +25,76 @@ describe('createCSVImportAdapter', () => {
     })
   })
 
+  it('maps title and summary as schema data when those fields exist in the schema', async () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        summary: { type: 'string' },
+      },
+    } satisfies JSONSchema6
+    const mapping = inferCSVImportMapping(['project', 'title', 'summary'], schema)
+    mapping.fieldMappings = inferCSVSchemaFieldMappings(mapping.dataColumns ?? [], schema)
+
+    expect(mapping).toMatchObject({
+      label: 'title',
+      description: 'summary',
+      dataColumns: ['project', 'title', 'summary'],
+      fieldMappings: { title: 'title', summary: 'summary' },
+    })
+
+    const adapter = createCSVImportAdapter({
+      id: 'pam-project',
+      text: 'project,title,summary\nP-1,Project title,Project summary',
+      mapping,
+      schema,
+    })
+    const [candidate] = await adapter.discover({
+      url: adapter.defaultImportUrl,
+      signal: new AbortController().signal,
+    })
+    const record = await adapter.load({ candidate })
+
+    expect(record.data).toMatchObject({
+      project: 'P-1',
+      title: 'Project title',
+      summary: 'Project summary',
+    })
+  })
+
+  it('keeps title and summary as document roles when they are absent from the schema', () => {
+    expect(inferCSVImportMapping(['title', 'summary'])).toMatchObject({
+      label: 'title',
+      description: 'summary',
+      dataColumns: [],
+    })
+  })
+
   it('derives readable type and schema names from a filename', () => {
     expect(csvFileNameToTypeSlug('Test Metadata 2026.csv')).toBe('test_metadata_2026')
     expect(csvFileNameToTypeLabel('Test Metadata 2026.csv')).toBe('Test Metadata 2026')
     expect(csvFileNameToTypeSlug('.csv')).toBe('csv-import')
   })
 
-  it('reports whether every CSV header is mapped', () => {
+  it('allows ignored columns and configured relationship fields in mapping completeness', () => {
     const headers = ['id', 'name', 'category']
     const mapping = inferCSVImportMapping(headers)
 
     expect(isCSVImportMappingComplete(headers, mapping)).toBe(true)
-    expect(isCSVImportMappingComplete(headers, { ...mapping, dataColumns: [] })).toBe(false)
+    expect(isCSVImportMappingComplete(headers, { ...mapping, dataColumns: [] })).toBe(true)
+    expect(
+      isCSVImportMappingComplete(
+        headers,
+        { ...mapping, dataColumns: ['category'] },
+        ['id']
+      )
+    ).toBe(true)
+    expect(
+      isCSVImportMappingComplete(
+        ['title'],
+        { ...inferCSVImportMapping(['title']), label: undefined }
+      )
+    ).toBe(true)
   })
 
   it('allows automatic preparation only when data columns have confident schema paths', () => {
@@ -375,6 +433,29 @@ describe('createCSVImportAdapter', () => {
     })
   })
 
+  it('prefers the object-type label mapping over the CSV label-role column', async () => {
+    const adapter = createCSVImportAdapter({
+      id: 'csv-assets',
+      text: 'record_name,canonical_name\nLegacy display,Canonical display',
+      mapping: {
+        label: 'record_name',
+        dataColumns: ['canonical_name'],
+        fieldMappings: { canonical_name: 'name' },
+      },
+      fieldMappings: { label: 'name' },
+    })
+
+    const [candidate] = await adapter.discover({
+      url: adapter.defaultImportUrl,
+      signal: new AbortController().signal,
+    })
+    const record = await adapter.load({ candidate })
+
+    expect(candidate.label).toBe('Canonical display')
+    expect(record.label).toBe('Canonical display')
+    expect(record.data).toEqual({ name: 'Canonical display' })
+  })
+
   it('writes nested and array-item schema mappings as structured data', async () => {
     const adapter = createCSVImportAdapter({
       id: 'csv-assets',
@@ -422,6 +503,92 @@ describe('createCSVImportAdapter', () => {
     expect(record.data).toEqual({
       locationDetail: { locations: [{ latitude: 44.1, longitude: -123.2 }] },
     })
+  })
+
+  it('maps JSON array cells into multiple aligned object-array items', async () => {
+    const csvCell = (value: string[]) =>
+      `"${JSON.stringify(value).replace(/"/g, '""')}"`
+    const adapter = createCSVImportAdapter({
+      id: 'pam-project-source',
+      text: [
+        'contributor_name,contributor_email',
+        `${csvCell(['Ada', 'Grace'])},${csvCell(['ada@example.org', 'grace@example.org'])}`,
+      ].join('\n'),
+      mapping: {
+        dataColumns: ['contributor_name', 'contributor_email'],
+        fieldMappings: {
+          contributor_name: 'contributor[].name',
+          contributor_email: 'contributor[].email',
+        },
+      },
+    })
+
+    const [candidate] = await adapter.discover({
+      url: adapter.defaultImportUrl,
+      signal: new AbortController().signal,
+    })
+    const record = await adapter.load({ candidate })
+
+    expect(record.data).toEqual({
+      contributor: [
+        { name: 'Ada', email: 'ada@example.org' },
+        { name: 'Grace', email: 'grace@example.org' },
+      ],
+    })
+  })
+
+  it('maps nested JSON array cells into multiple items at each array level', async () => {
+    const adapter = createCSVImportAdapter({
+      id: 'pam-deployment-source',
+      text: 'duration\n"[[[600,900]]]"',
+      mapping: {
+        dataColumns: ['duration'],
+        fieldMappings: {
+          duration: 'recordings[].channels[].dutyCycles[].duration',
+        },
+      },
+    })
+
+    const [candidate] = await adapter.discover({
+      url: adapter.defaultImportUrl,
+      signal: new AbortController().signal,
+    })
+    const record = await adapter.load({ candidate })
+
+    expect(record.data).toEqual({
+      recordings: [
+        {
+          channels: [
+            {
+              dutyCycles: [{ duration: 600 }, { duration: 900 }],
+            },
+          ],
+        },
+      ],
+    })
+  })
+
+  it('omits empty mapped workbook cells when requested', async () => {
+    const adapter = createCSVImportAdapter({
+      id: 'pam-workbook-project',
+      text: 'project,optional_keyword\nP-1,',
+      mapping: {
+        dataColumns: ['project', 'optional_keyword'],
+        fieldMappings: {
+          project: 'project',
+          optional_keyword: 'keywords',
+        },
+        omitEmptyValues: true,
+      },
+    })
+
+    const [candidate] = await adapter.discover({
+      url: adapter.defaultImportUrl,
+      signal: new AbortController().signal,
+    })
+    const record = await adapter.load({ candidate })
+
+    expect(record.data).toEqual({ project: 'P-1' })
   })
 
   it('writes configured fixed fields into structured document data', async () => {

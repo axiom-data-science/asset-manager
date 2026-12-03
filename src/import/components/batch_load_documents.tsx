@@ -10,6 +10,7 @@ import type { IDocument } from '@/types/types'
 import {
   applyBatchResults,
   createImportRows,
+  DEFAULT_IMPORT_BATCH_SIZE,
   importCandidateListKey,
   type ImportRowState,
 } from './batch_import_state'
@@ -135,6 +136,7 @@ const BatchLoadDocuments = ({
   executionBlocked = false,
   externalImportControl = false,
   startImportRequest = 0,
+  initialBatchSize = DEFAULT_IMPORT_BATCH_SIZE,
 }: {
   documents: ImportCandidate<unknown>[]
   getFullDoc: (props: {
@@ -161,6 +163,7 @@ const BatchLoadDocuments = ({
   executionBlocked?: boolean
   externalImportControl?: boolean
   startImportRequest?: number
+  initialBatchSize?: number
 }): ReactElement => {
   const [data, setData] = useState<ImportRowState[]>(() => createImportRows(documents))
   const documentListKey = importCandidateListKey(documents)
@@ -189,7 +192,7 @@ const BatchLoadDocuments = ({
   }
 
   const [startImport, setStartImport] = useState(false)
-  const [batchSize, setBatchSize] = useState(10)
+  const [batchSize, setBatchSize] = useState(initialBatchSize)
   const [randomSelectCount, setRandomSelectCount] = useState(20)
   const [searchQuery, setSearchQuery] = useState('')
   const allDocsRef = useRef<CanonicalImportRecord[]>([])

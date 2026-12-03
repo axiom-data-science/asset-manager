@@ -169,6 +169,46 @@ describe('Import relationship planning', () => {
     expect(results).toMatchObject([{ status: 'created' }])
   })
 
+  it.each([
+    ['uuid', 'saved-parent-uuid'],
+    ['slug', 'saved-parent-slug'],
+    ['label', 'Saved parent label'],
+  ])('matches an existing parent by its top-level %s field', (field, value) => {
+    const existingParent = {
+      ...candidate('existing:parent-1', 'transport-parent', 'parent-type', 'parents', {
+        uuid: 'data-uuid',
+        slug: 'data-slug',
+        label: 'Data label',
+      }),
+      record: {
+        ...candidate('existing:parent-1', 'transport-parent', 'parent-type', 'parents').record,
+        uuid: 'transport-parent',
+        slug: 'saved-parent-slug',
+        label: 'Saved parent label',
+      },
+      existingDocumentUuid: 'saved-parent-uuid',
+    }
+    const child = candidate('child-source', 'child-1', 'child-type', 'children', {
+      parentReference: value,
+    })
+    const plans = planImportRelationships({
+      parentObjectTypes: new Map([['parent-type', objectType('parent-type', 'parents', [])]]),
+      candidates: [existingParent, child],
+      relationshipRules: [{
+        parentObjectTypeSlug: 'parents',
+        childObjectTypeSlug: 'children',
+        parentMatchField: field,
+        childMatchField: 'parentReference',
+        predicate: 'belongs_to',
+        existingParentPolicy: 'lookup',
+      }],
+    })
+
+    expect(plans).toMatchObject([
+      { status: 'ready', parent: { existingDocumentUuid: 'saved-parent-uuid' } },
+    ])
+  })
+
   it('uses configured data paths for parent and child matching', () => {
     const parent = candidate('source', 'parent-1', 'parent-type', 'parents', { code: 'A-1' })
     const child = candidate('source', 'child-1', 'child-type', 'children', { parentCode: 'A-1' })
@@ -260,7 +300,7 @@ describe('Import relationship planning', () => {
       siteOrCruiseName: 'Example PAM Site',
     })
     const child = candidate('deployment-source', 'deployment-1', 'child-type', 'deployments', {
-      site: 'Example PAM Site',
+      siteOrCruiseName: 'Example PAM Site',
     })
     const plans = planImportRelationships({
       parentObjectTypes: new Map([
@@ -277,7 +317,7 @@ describe('Import relationship planning', () => {
           parentObjectTypeSlug: 'sites',
           childObjectTypeSlug: 'deployments',
           parentMatchField: 'siteOrCruiseName',
-          childMatchField: 'site',
+          childMatchField: 'siteOrCruiseName',
           predicate: 'has_parent',
         },
       ],
@@ -506,6 +546,80 @@ describe('Import relationship planning', () => {
     expect(post).toHaveBeenCalledTimes(2)
   })
 
+  it('retains completed links and leaves later links retryable when cancelled', async () => {
+    const parents = ['1', '2', '3'].map((id) => candidate('source', id, 'parent-type', 'parents'))
+    const children = ['1', '2', '3'].map((id) => candidate('source', id, 'child-type', 'children'))
+    const plans = planImportRelationships({
+      parentObjectTypes: new Map([
+        [
+          'parent-type',
+          objectType('parent-type', 'parents', [
+            { object_type_slug: 'children', to_parent_predicate: 'belongs_to' },
+          ]),
+        ],
+      ]),
+      candidates: [...parents, ...children],
+    })
+    const controller = new AbortController()
+    const post = vi.fn(async (relationship: { from_document_uuid: string }) => {
+      if (relationship.from_document_uuid === 'child-type-2') {
+        controller.abort()
+        throw new DOMException('Cancelled', 'AbortError')
+      }
+      return { uuid: 'relationship-1' }
+    })
+
+    const results = await persistImportRelationships({
+      plans,
+      documentUuids: new Map(
+        [...parents, ...children].map((item) => [
+          relationshipDocumentKey(item),
+          `${item.objectTypeUuid}-${item.record.provenance.externalId}`,
+        ])
+      ),
+      predicateUuids: new Map([['belongs_to', 'predicate-1']]),
+      signal: controller.signal,
+      post,
+      batchSize: 1,
+      delayMsBetweenBatches: 0,
+    })
+
+    expect(results.map(({ status }) => status)).toEqual(['created', 'failed', 'unattempted'])
+    expect(results[0]).toMatchObject({ status: 'created' })
+    expect(results[1]).toMatchObject({ status: 'failed', error: expect.stringContaining('retry') })
+    expect(results[2]).toMatchObject({ status: 'unattempted' })
+    expect(post).toHaveBeenCalledTimes(2)
+  })
+
+  it('publishes unattempted links to the caller when persistence starts cancelled', async () => {
+    const parent = candidate('source', 'parent-1', 'parent-type', 'parents')
+    const child = candidate('source', 'parent-1', 'child-type', 'children')
+    const plans = planImportRelationships({
+      parentObjectTypes: new Map([
+        ['parent-type', objectType('parent-type', 'parents', [
+          { object_type_slug: 'children', to_parent_predicate: 'belongs_to' },
+        ])],
+      ]),
+      candidates: [parent, child],
+    })
+    const controller = new AbortController()
+    controller.abort()
+    const post = vi.fn()
+    const findExisting = vi.fn()
+    const onResult = vi.fn()
+
+    const results = await persistImportRelationships({
+      plans, documentUuids: new Map(), predicateUuids: new Map(),
+      signal: controller.signal, post, findExisting, onResult,
+    })
+
+    expect(results).toHaveLength(1)
+    expect(results[0]).toMatchObject({ status: 'unattempted' })
+    expect(onResult).toHaveBeenCalledExactlyOnceWith(results[0])
+    expect(post).not.toHaveBeenCalled()
+    expect(findExisting).not.toHaveBeenCalled()
+  })
+
   it('does not post a relationship that already exists on repeat import', async () => {
     const parent = candidate('source', 'parent-1', 'parent-type', 'parents')
     const child = candidate('source', 'parent-1', 'child-type', 'children')
@@ -549,6 +663,43 @@ describe('Import relationship planning', () => {
     ])
     expect(findExisting).toHaveBeenCalledTimes(2)
     expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not post after cancellation during the duplicate lookup', async () => {
+    const parent = candidate('source', 'parent-1', 'parent-type', 'parents')
+    const child = candidate('source', 'parent-1', 'child-type', 'children')
+    const plans = planImportRelationships({
+      parentObjectTypes: new Map([
+        [
+          'parent-type',
+          objectType('parent-type', 'parents', [
+            { object_type_slug: 'children', to_parent_predicate: 'belongs_to' },
+          ]),
+        ],
+      ]),
+      candidates: [parent, child],
+    })
+    const controller = new AbortController()
+    const post = vi.fn()
+    const findExisting = vi.fn(async () => {
+      controller.abort()
+      return false
+    })
+
+    const results = await persistImportRelationships({
+      plans,
+      documentUuids: new Map([
+        [relationshipDocumentKey(parent), 'parent-document'],
+        [relationshipDocumentKey(child), 'child-document'],
+      ]),
+      predicateUuids: new Map([['belongs_to', 'predicate-1']]),
+      signal: controller.signal,
+      post,
+      findExisting,
+    })
+
+    expect(results[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('retry') })
+    expect(post).not.toHaveBeenCalled()
   })
 
   it('reports which relationship UUID is unavailable', async () => {

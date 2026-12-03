@@ -197,6 +197,68 @@ describe('CSV mapping editor fixture', () => {
         return { fixture, user }
     }
 
+    it('shows fixed document relationships on the upload step', () => {
+        mountProductionCSVPage(undefined, {
+            viewConfig: {
+                mapping: 'required',
+                relationships: 'fixed',
+                relationshipRules: [
+                    {
+                        parentObjectTypeSlug: 'pam_project',
+                        childObjectTypeSlug: 'pam_site',
+                        parentMatchField: 'project',
+                        childMatchField: 'project',
+                        predicate: 'has_parent',
+                    },
+                    {
+                        parentObjectTypeSlug: 'pam_site',
+                        childObjectTypeSlug: 'pam_deployment',
+                        parentMatchField: 'siteOrCruiseName',
+                        childMatchField: 'siteOrCruiseName',
+                        predicate: 'has_parent',
+                    },
+                ],
+                sourceConfigs: [
+                    {
+                        key: 'pam-project',
+                        label: 'Projects',
+                        fileName: 'pam_project.csv',
+                        typeSlug: 'pam_project',
+                        typeKnown: true,
+                        mapping: 'required',
+                        role: 'parent',
+                    },
+                    {
+                        key: 'pam-site',
+                        label: 'Sites',
+                        fileName: 'pam_site.csv',
+                        typeSlug: 'pam_site',
+                        typeKnown: true,
+                        mapping: 'required',
+                        role: 'child',
+                    },
+                    {
+                        key: 'pam-deployment',
+                        label: 'Deployments',
+                        fileName: 'pam_deployment.csv',
+                        typeSlug: 'pam_deployment',
+                        typeKnown: true,
+                        mapping: 'required',
+                        role: 'child',
+                    },
+                ],
+            },
+        })
+
+        const relationships = screen.getByRole('region', { name: 'Configured relationships' })
+        expect(within(relationships).getByText('Projects (project) → Sites (project)')).toBeTruthy()
+        expect(
+            within(relationships).getByText(
+                'Sites (siteOrCruiseName) → Deployments (siteOrCruiseName)'
+            )
+        ).toBeTruthy()
+    })
+
     it('maps configured CSV and worksheet fields through the real editor controls', async () => {
         const user = mountFixture()
         const records = screen.getByTestId('mapped-records')
@@ -476,6 +538,9 @@ describe('CSV mapping editor fixture', () => {
         expect(sharedFlowButton.disabled).toBe(true)
         expect(screen.getByText(
             'Complete required mappings, validation, and duplicate review in CSV before using the shared workflow.'
+        )).toBeTruthy()
+        expect(screen.getByText(
+            /fixture-sites\.csv: 1 record\(s\) fail schema validation/
         )).toBeTruthy()
         await user.click(sharedFlowButton)
 

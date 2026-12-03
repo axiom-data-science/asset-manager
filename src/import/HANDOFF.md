@@ -1,25 +1,66 @@
 # Import Refactor Handoff
 
-## PAM workbook templates (2026-11-02)
+## PAM schema-aligned workbook import (2026-12-01)
 
-- `public/pam/pam_import_workbook.xlsx` is the generated PAM workbook template;
-	`public/pam/pam_import_workbook_examples.xlsx` contains the same import sheets
-	populated with synthetic hierarchical examples and retains the flattened
-	`example_hierarchy` reference sheet.
-- Import sheets contain distinct records rather than duplicated flattened rows:
-	2 projects, 4 sites, 8 deployments, 16 recordings, 32 channels, duty cycles,
-	and sample rates, 16 analyses, and 32 quality entries/channel-number rows.
-- `_tabs.sourceMapping` maps worksheets to PAM source slots. `_lookups` stores
-	one parent/child field match per row, including nested array relationships.
-	The stationary location sheet is restricted to the stationary-marine branch;
-	`channelNumber` is a data value, not a lookup.
-- Validation confirmed unique example identifiers, all 36 declared lookup
-	relationships resolve, dropdown rules are present, and the workbook reader
-	parses every sheet. `_tabs` and `_lookups` are preparation for future importer
-	support; the current import process does not consume them. No authenticated or
-	live-backend import was performed.
+- The user-provided live schemas retain the project/site hierarchy, but
+	`pam_deployment` now has nested `recordings[].channels[].dutyCycles[]` and
+	`recordings[].channels[].sampleRates[]`, plus
+	`qualityEntries[].channelNumbers[]`; it has no `analyses` property.
+- Generic CSV inference continues to use `title` and `summary` as document
+	label and description roles. When a loaded schema also contains matching
+	fields, those columns are additionally included in schema-field mapping so
+	they populate both the schema data and document metadata.
+- `/import/csv/pam` composes the simplified
+	`public/pam/pam_import_workbook.xlsx` from `_tabs` and `_lookups` into the
+	three schema-backed document sources: `pam_project`, `pam_site`, and
+	`pam_deployment`. The current default schemas remain backend-owned.
+- PAM document imports start with batch size 1 to serialize writes and reduce
+	the likelihood of PostgreSQL deadlocks. Other object types retain the default
+	batch size of 10.
+- The PAM document relationship chain is fixed and shown in the upload step:
+	projects match sites on `project`, and sites match deployments on
+	`siteOrCruiseName`. Review and link the matches after importing documents.
+- The workbook `_tabs` paths now align with the schema, including singular
+	`contributor[]`, nested deployment array paths, and explicit `valueField`
+	entries for scalar arrays. Its obsolete `analyses` mapping was removed.
+	`_lookups` now includes the project joins for `contributors` and `history`;
+	quality-entry rows link directly to deployments and channel-number rows link
+	to quality entries. Obsolete `analyses` lookup edges were removed.
+- Array tabs can contain multiple rows per root record. The composer groups
+	rows by their lookup parents, preserves item order and nested grouping, and
+	encodes repeated values as JSON arrays in its intermediate CSV. The CSV
+	adapter expands those values by index so separately mapped fields stay
+	aligned within each array item.
+- `public/pam/pam_import_workbook_example.xlsx` demonstrates three projects,
+	two sites per project, and two deployments per site using synthetic data.
+	Project 01 has multiple contributor rows; importer tests verify the array
+	values and the project/site/deployment joins.
+- `public/pam/pam_import_flattened_deployment_workbook.xlsx` now has `_tabs` and
+	`_lookups` metadata and uses the same composition path. Its deployment and
+	quality-entry rows include project/site/deployment lookup keys; the flattened
+	nested recording/channel/duty-cycle/sample-rate paths and quality-entry
+	channel-number array are composed into `pam_deployment`. Automated workbook
+	composition is covered; authenticated browser import of this workbook remains
+	to be verified. The older `pam_sample_workbook.xlsx` was created against the
+	previous schema and should not be used for end-to-end verification.
+- `public/pam/pam_import_flattened_deployment_workbook_example.xlsx` provides
+	synthetic multi-record test data: three projects, two sites per project, and
+	two deployments per site. It includes matching project/site/deployment keys,
+	contributors, history, quality entries, valid affiliations, and negative site
+	depths. Automated tests verify the counts, parent matches, and nested values;
+	the user confirmed on 2026-12-02 that the multi-record flattened workbook
+	imported successfully.
+- Automated fixture coverage verifies path composition and nested payload
+	shapes. On 2026-12-02, the user confirmed importing
+	`pam_import_workbook_example.xlsx` through the browser; the imported values
+	and project/site/deployment relationships appeared correct. This verifies
+	both example workbooks' end-to-end import paths.
 - The pre-existing modified `public/pam/pam_sample_workbook_complete.xlsx` was
 	not part of this update and must remain unstaged.
+
+The 2026-11-02 template validation notes below are historical; the metadata and
+importer status above supersede their earlier statement that `_tabs` and
+`_lookups` were not consumed.
 
 ## Local-only continuation (2026-10-27)
 
@@ -138,38 +179,32 @@ and any Import/Link result:
 
 1. **Verified by the user (2026-10-23):** on generic and PAM routes, CSV and XLSX
    choices show only their selected upload controls.
-2. Use the tracked workbook `public/pam/pam_sample_workbook.xlsx` at
-   `/import/csv/pam`. Its configured sheets are `pam_project`, `pam_site`,
-   `pam_deployment`, `pam_recordings`, and `pam_analyses`. Do not use
-   `pam_sample_workbook_complete.xlsx` for this route; its sheet names do not
-   match the PAM source config.
-   - **Missing-parent blocker:** select only `pam_recordings`, add that sheet,
-     then click **Prepare import**. If mapping review is requested first, finish
-     it and click **Continue to import**. The expected alert is `Upload the
-     configured document source before importing array rows: pam_recordings.csv`;
-     it should remain before Import Records.
-   - **Composition:** select `pam_deployment` and `pam_recordings` (optionally
-     also `pam_analyses`). Their `deploymentTitle` values both equal
-     `Example PAM Deployment`. Prepare and verify the array row is composed into
-     the deployment; do not click Import unless writes are intended.
-3. Use a copy of the same workbook and select just the child sheet being tested.
-   For project lookup, select only `pam_site` (not `pam_project`) and choose a
-   PAM site location type during sheet selection. The sample `project` value is
-   `Example PAM Project`; unique auto-resolution requires exactly one existing
-   `pam_project` with that value. Change the copied cell to a known existing
-   project value if needed.
-   - For no-match/Ignore/Restore, set `pam_site.project` to a unique nonexistent
-     value, such as `NO_MATCH_IMPORT_TEST_20261023`. Expect an unresolved row with
-     **Ignore child row** and **Restore ignored rows**; stop before Import/Link.
-   - For ambiguity, the database must already contain at least two
-     `pam_project` records with the same `project` value. A workbook cannot create
-     that ambiguity by itself; use a safe test environment and a known duplicate
-     value. Expect an explicit parent choice before the row is ready.
-   - The second configured lookup is `pam_site.siteOrCruiseName` to
-     `pam_deployment.site`; the sample values are both `Example PAM Site`.
-4. In multi-source Import All, cancel after partial progress, resume, and retry
-   only failed/unattempted work. Confirm completed document UUIDs/links persist
-   and successful writes are not repeated.
+2. Upload `public/pam/pam_import_workbook.xlsx` in XLSX mode. The importer should
+   use `_tabs`/`_lookups` and offer the three composed sources with assumed
+   types `pam_project`, `pam_site`, and `pam_deployment`; helper tabs should not
+   appear as independent documents.
+3. Before writing, inspect the prepared records:
+   - Project fields include `dataSubmitter`, contributor/history/related-project
+     arrays, with `contributor` (singular) as the schema path.
+   - Site location fields are under `locationDetail`, including the `type`
+     discriminator.
+   - Deployment fields satisfy the current required schema, and nested arrays
+     appear at `recordings[].channels[].dutyCycles[]`,
+     `recordings[].channels[].sampleRates[]`, and
+     `qualityEntries[].channelNumbers[]`.
+   - Confirm multiple contributor rows and repeated nested deployment rows
+     prepare as distinct array items with the correct parent grouping.
+4. For parent matching, copy the workbook and change the site `project` lookup
+   to a unique existing `pam_project.project`; expect unique auto-resolution.
+   Then test a unique no-match value and the Ignore/Restore actions. For
+   ambiguity, use a safe staging dataset with at least two matching projects
+   and confirm an explicit choice is required.
+5. Only with explicit approval in a disposable staging environment, import a
+   small fixture and verify project -> site -> deployment relationships and the
+   persisted nested deployment payload. Avoid retrying successful writes.
+6. For cancellation/recovery, use multi-source Import All in a safe test set:
+   cancel after partial progress, resume, and verify completed document UUIDs
+   and links persist while only unfinished work is retried.
 
 Do not retire the legacy file workflow until these checks pass and are recorded.
 

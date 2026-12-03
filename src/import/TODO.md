@@ -1,19 +1,42 @@
 # Import Refactor TODO
 
-## Current progress (2026-10-26)
+## Current progress
 
-- 2026-11-02 PAM workbook examples: added `public/pam/pam_import_workbook.xlsx`
+- 2026-12-01 PAM schema alignment: the user-provided live schemas retain the
+      project/site/deployment document hierarchy, but deployment arrays are now
+      nested recordings/channels/duty cycles/sample rates and quality entries;
+      the prior top-level `analyses` target no longer exists. The simplified
+      workbook's `_tabs` and `_lookups` now describe the current schema paths,
+      source grouping, and joins. `/import/csv/pam` composes those tabs into
+      `pam_project`, `pam_site`, and `pam_deployment` sources using the
+      backend-owned schemas. Multiple rows per nested array path are composed
+      in order and grouped by lookup parents. The user confirmed on 2026-12-02
+      that the example workbook imported successfully in the browser and that
+      values and relationships appeared correct. The flattened deployment
+      workbook now has `_tabs`/`_lookups` metadata, required lookup keys, and
+      automated composition coverage. The user confirmed the multi-record
+      flattened example imported successfully in the browser. A separate
+      flattened-workbook example contains three
+      projects, six sites, and twelve deployments; importer tests verify the
+      parent matches and nested payload values. PAM document imports now start
+      with batch size 1 to reduce concurrent database writes; other types retain
+      the default size of 10. CSV title/summary columns are schema-mapped too
+      when the loaded schema includes matching fields, while retaining their
+      document label/description roles.
+
+- Prior 2026-11-02 PAM workbook examples: added `public/pam/pam_import_workbook.xlsx`
       and `public/pam/pam_import_workbook_examples.xlsx`. The example workbook
       retains `example_hierarchy` and also populates individual import tabs with
       distinct synthetic project/site/deployment/recording/channel/duty-cycle/
       sample-rate/analysis/quality-entry rows. `_tabs.sourceMapping` identifies
       source slots, and `_lookups` records parent/child fields one relationship
       per row. Stationary locations are marine-only; `channelNumber` remains a
-      value field, not a lookup. Validated unique IDs, populated parent matches,
-      36 lookup relationships and dropdowns, and workbook parsing. The importer
-      does not yet consume `_tabs` or `_lookups`; authenticated import validation
-      was not performed. The modified `pam_sample_workbook_complete.xlsx` source
-      workbook is intentionally not included in this work.
+      value field, not a lookup. Validation confirmed unique example identifiers,
+      populated parent matches, 36 lookup relationships and dropdowns, and
+      workbook parsing. The importer did not consume `_tabs` or `_lookups` at
+      that checkpoint; see the 2026-12-01 schema-alignment update above. The
+      modified `pam_sample_workbook_complete.xlsx` source workbook was
+      intentionally not included.
 
 - 2026-10-27 local-only continuation: on the generic CSV upload path, a single
       upload now advances directly to Map fields; enabling **Upload multiple files in
@@ -707,7 +730,7 @@ Track completion here; the plan defines scope and acceptance checks.
   - [x] Register the view in `src/app-variants/pam/index.tsx`; route and navigation registration already support variant-provided CSV views.
   - Backend definitions were confirmed on 2026-10-05 through `http://localhost:3345/object_schema?slug=eq.pam_project`, `http://localhost:3345/object_schema?slug=eq.pam_site`, and `http://localhost:3345/object_schema?slug=eq.pam_deployment`; recheck the active backend on another machine because this URL is local to the confirming machine.
   - Backend `expected_child_types` declares `pam_project` -> `pam_site` -> `pam_deployment`, with `to_parent_predicate: has_child` (child-side predicate `has_parent`). Keep schemas and this relationship metadata backend-owned.
-  - Configure document joins: parent `pam_project.project` to child `pam_site.project`; parent `pam_site.siteOrCruiseName` to child `pam_deployment.site`.
+  - Configure document joins: parent `pam_project.project` to child `pam_site.project`; parent `pam_site.siteOrCruiseName` to child `pam_deployment.siteOrCruiseName`.
   - Configure array source slots targeting `pam_deployment.recordings` and `pam_deployment.analyses`; in both, match parent `deploymentTitle` to row `deploymentTitle`.
   - [x] Agreed UX: one PAM entry page with four clear `locationDetail` choices: stationary marine, stationary terrestrial, mobile marine, and multipoint stationary marine. The selected backend `oneOf` branch scopes field choices and supplies `locationDetail.type`; the backend schema remains the validation source.
   - [x] Extend schema field discovery for selected `oneOf` branches and local `$ref`s; combine separately mapped columns into the same nested array item.

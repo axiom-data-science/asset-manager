@@ -300,7 +300,7 @@ describe('Import relationship planning', () => {
       siteOrCruiseName: 'Example PAM Site',
     })
     const child = candidate('deployment-source', 'deployment-1', 'child-type', 'deployments', {
-      site: 'Example PAM Site',
+      siteOrCruiseName: 'Example PAM Site',
     })
     const plans = planImportRelationships({
       parentObjectTypes: new Map([
@@ -317,7 +317,7 @@ describe('Import relationship planning', () => {
           parentObjectTypeSlug: 'sites',
           childObjectTypeSlug: 'deployments',
           parentMatchField: 'siteOrCruiseName',
-          childMatchField: 'site',
+          childMatchField: 'siteOrCruiseName',
           predicate: 'has_parent',
         },
       ],

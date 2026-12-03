@@ -76,7 +76,7 @@ describe('CSV relationship setup', () => {
             parentObjectTypeSlug: 'pam_site',
             childObjectTypeSlug: 'pam_deployment',
             parentMatchField: 'siteOrCruiseName',
-            childMatchField: 'site',
+            childMatchField: 'siteOrCruiseName',
             predicate: 'has_parent',
         }
         const sources = [
@@ -98,7 +98,7 @@ describe('CSV relationship setup', () => {
                 sourceId: 'deployment',
                 typeSlug: 'pam_deployment',
                 role: 'child' as const,
-                relationshipFields: ['site', 'deploymentTitle'],
+                relationshipFields: ['siteOrCruiseName', 'deploymentTitle'],
                 adapter: { relationshipRules: [projectToSite, siteToDeployment] },
             },
             {

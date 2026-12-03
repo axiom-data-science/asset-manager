@@ -10,6 +10,7 @@ describe('PAM CSV import view', () => {
             config: {
                 mapping: 'required',
                 relationships: 'fixed',
+                workbookComposition: 'tab-lookups',
                 relationshipRules: [
                     {
                         parentObjectTypeSlug: 'pam_project',
@@ -22,7 +23,7 @@ describe('PAM CSV import view', () => {
                         parentObjectTypeSlug: 'pam_site',
                         childObjectTypeSlug: 'pam_deployment',
                         parentMatchField: 'siteOrCruiseName',
-                        childMatchField: 'site',
+                        childMatchField: 'siteOrCruiseName',
                         predicate: 'has_parent',
                     },
                 ],
@@ -36,35 +37,55 @@ describe('PAM CSV import view', () => {
 
         expect(view?.config.sourceConfigs).toHaveLength(5)
         expect(view?.config.sourceConfigs?.every(({ typeKnown }) => typeKnown)).toBe(true)
+        expect(view?.config.sourceConfigs?.find(({ key }) => key === 'pam-deployment')).toMatchObject({
+            relationshipFields: ['siteOrCruiseName', 'deploymentTitle'],
+        })
     })
 
-    it('targets recordings and analyses as arrays on each deployment', () => {
+    it('maps workbook roots to the three current PAM document types', () => {
+        const sources = appVariant.csvImportViews?.find(({ id }) => id === 'pam-csv')?.config.sourceConfigs
+
+        expect(sources).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                key: 'pam-project',
+                fileName: 'pam_project.csv',
+                typeSlug: 'pam_project',
+            }),
+            expect.objectContaining({
+                key: 'pam-site',
+                fileName: 'pam_site.csv',
+                typeSlug: 'pam_site',
+            }),
+            expect.objectContaining({
+                key: 'pam-deployment',
+                fileName: 'pam_deployment.csv',
+                typeSlug: 'pam_deployment',
+            }),
+        ]))
+    })
+
+    it('targets current deployment arrays for CSV array sources', () => {
         const sources = appVariant.csvImportViews?.find(({ id }) => id === 'pam-csv')?.config.sourceConfigs
 
         expect(sources).toEqual(expect.arrayContaining([
             expect.objectContaining({
                 key: 'pam-recordings',
                 role: 'array',
-                typeSlug: 'pam_deployment',
-                arrayTarget: {
-                    parentSourceKey: 'pam-deployment',
+                arrayTarget: expect.objectContaining({
                     arrayFieldPath: 'recordings',
-                    parentMatchField: 'deploymentTitle',
-                    rowMatchField: 'deploymentTitle',
-                },
+                    parentSourceKey: 'pam-deployment',
+                }),
             }),
             expect.objectContaining({
-                key: 'pam-analyses',
+                key: 'pam-quality-entries',
                 role: 'array',
-                typeSlug: 'pam_deployment',
-                arrayTarget: {
+                arrayTarget: expect.objectContaining({
+                    arrayFieldPath: 'qualityEntries',
                     parentSourceKey: 'pam-deployment',
-                    arrayFieldPath: 'analyses',
-                    parentMatchField: 'deploymentTitle',
-                    rowMatchField: 'deploymentTitle',
-                },
+                }),
             }),
         ]))
+        expect(sources?.some(({ arrayTarget }) => arrayTarget?.arrayFieldPath === 'analyses')).toBe(false)
     })
 
     it('exposes the four site location branches and emits the discriminator field', () => {

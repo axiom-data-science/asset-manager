@@ -10,7 +10,7 @@ const AuthentikUsers = (): ReactElement => {
         enabled: !!auth?.user?.access_token,
         queryKey: ['authentik-users'],
         queryFn: async () => {
-            const instanceUrl = 'https://ego.srv.axds.co'
+            const instanceUrl = 'https://ego.axds.co'
             const url = new URL("/api/v3/core/users/", instanceUrl);
 
 

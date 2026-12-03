@@ -16,7 +16,7 @@ export const JWT_OVERRIDE = twconfig(
 export const OIDC_AUTHORITY = twconfig(
   '$TWOWOLVES_OIDC_AUTHORITY',
   'VITE_OIDC_AUTHORITY',
-  'https://ego.srv.axds.co/application/o/asset-docs/'
+  'https://ego.axds.co/application/o/asset-docs/'
 )
 
 export const OIDC_CLIENT_ID = twconfig(

@@ -5,6 +5,14 @@ export const ENVIRONMENT: string = twconfig('$TWOWOLVES_ENVIRONMENT', 'VITE_ENVI
 export const USE_STAGING: boolean = ENVIRONMENT !== 'production' && ENVIRONMENT !== 'development'
 const CURRENT_DOMAIN = window.location.origin
 
+// dev/testing only, used to provide a JWT for interaction with the asset docs
+// backend without having to configure the full OIDC identity provider
+export const JWT_OVERRIDE = twconfig(
+  '$TWOWOLVES_JWT_OVERRIDE',
+  'VITE_JWT_OVERRIDE',
+  'INVALID_JWT'
+)
+
 export const OIDC_AUTHORITY = twconfig(
   '$TWOWOLVES_OIDC_AUTHORITY',
   'VITE_OIDC_AUTHORITY',

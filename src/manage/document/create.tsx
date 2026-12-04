@@ -21,7 +21,7 @@ import {
   type IFormOverride,
   type IFormValues,
 } from '@axdspub/axiom-ui-forms'
-import { Button, Loader, utils, ViewWithLoader } from '@axdspub/axiom-ui-utilities'
+import { Button, Loader, Tooltip, utils, ViewWithLoader } from '@axdspub/axiom-ui-utilities'
 import { useRef, useState, type ReactElement } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { omit } from 'lodash-es'
@@ -31,7 +31,7 @@ import Link from '@/manage/components/link'
 import { useObjectTypesAndFormsAndSchemas } from '@/manage/object_type/useObjectTypeList'
 import { useFullForm } from '@/manage/form/useForm'
 import FileUpload from '@/manage/custom_inputs/file_upload'
-import { Book, BookPlus, Check, Network } from 'lucide-react'
+import { Book, BookPlus, Check, Info, Network } from 'lucide-react'
 import StationSearch from '../custom_inputs/station_search'
 import { useSlug } from '@/manage/components/useSlug'
 import SampleFileObject from '../custom_inputs/sample_file_object'
@@ -284,9 +284,18 @@ const CreateDocumentForm = ({
       <Button onClick={onSave} type="default" disabled={saving}>
         {saving ? <Loader className="animate-spin" /> : 'Save full form'}
       </Button>
-      <Button onClick={onValidate} type="outline" disabled={saving}>
-        {saving ? <Loader className="animate-spin" /> : <>{validated ? <Check className="inline-block" color='green' /> : ''} Validate</>}
-      </Button>
+
+      <Tooltip content={<p className='leading-5'>
+        This will only validate the form against the full schema. Documents do not need to be valid to be saved, but do need to be valid to be published.
+      </p>} dark={true} contentClassName='w-80'>
+        <span className='flex flex-row gap-1 items-center'>
+          <Button onClick={onValidate} type="outline" disabled={saving}>
+            {saving ? <Loader className="animate-spin" /> : <>{validated ? <Check className="inline-block" color='green' /> : ''} Validate against full schema</>}
+          </Button>
+
+          <Info className="inline-block" />
+        </span>
+      </Tooltip>
     </>
   )
 

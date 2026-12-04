@@ -17,7 +17,7 @@ import {
   type IFormOverride,
   type IFormValues,
 } from '@axdspub/axiom-ui-forms'
-import { Button, Checkbox, Loader, ViewWithLoader } from '@axdspub/axiom-ui-utilities'
+import { Button, Checkbox, Loader, Tooltip, ViewWithLoader } from '@axdspub/axiom-ui-utilities'
 import { Button as ShadCNButton } from '@/components/ui/button'
 
 import { useEffect, useEffectEvent, useRef, useState, type ReactElement } from 'react'
@@ -38,7 +38,7 @@ import StationSearch from '@/manage/custom_inputs/station_search'
 import SampleFileObject from '../custom_inputs/sample_file_object'
 import CSVUploadForSampleFile from '../custom_inputs/csv_upload_for_sample_file'
 
-import { Check, ChevronDown, ChevronUp, Circle, Lock, Unlock } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, Circle, Info, Lock, Unlock } from 'lucide-react'
 import ShareDocument from '@/components/custom/share-document'
 import DocumentTabs from './document_tabs'
 import StateSelector from '@/manage/custom_inputs/state_selector'
@@ -530,13 +530,22 @@ const EditDocumentForm = ({
       <Button onClick={onSave} type="default" disabled={saving}>
         {saving ? <Loader className="animate-spin" /> : 'Save full form'}
       </Button>
-      <Button onClick={onValidate} type="outline" disabled={saving}>
-        {saving ? (
-          <Loader className="animate-spin" />
-        ) : (
-          <>{validated ? <Check className="inline-block" color="green" /> : ''} Validate</>
-        )}
-      </Button>
+
+      <Tooltip content={<p className='leading-5'>
+        This will only validate the form against the full schema. Documents do not need to be valid to be saved, but do need to be valid to be published.
+      </p>} dark={true} contentClassName='w-80'>
+        <span className='flex flex-row gap-1 items-center'>
+          <Button onClick={onValidate} type="outline" disabled={saving}>
+            {saving ? (
+              <Loader className="animate-spin" />
+            ) : (
+              <>{validated ? <Check className="inline-block" color="green" /> : ''} Validate against full schema</>
+            )}
+          </Button>
+
+          <Info className="w-4 h-4" />
+        </span>
+      </Tooltip>
     </>
   )
 
@@ -861,7 +870,7 @@ const EditDocument = ({
           document={document}
           skip_tabs={skip_tabs}
           returnToOnSuccess={returnToOnSuccess}
-          />
+        />
       )}
     </ViewWithLoader>
   )

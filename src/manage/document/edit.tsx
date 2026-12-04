@@ -524,14 +524,26 @@ const EditDocumentForm = ({
     setValidated(true)
   }
 
-  const includeSaveButton = form.wizard_steps !== undefined || form.pages !== undefined
+  const includeSaveButton = form.wizard_steps !== undefined || form.pages !== undefined || form.tabs !== undefined
   const saveButton = (
     <>
-      <Button onClick={onSave} type="default" disabled={saving}>
-        {saving ? <Loader className="animate-spin" /> : 'Save full form'}
-      </Button>
 
-      <Tooltip content={<p className='leading-5'>
+      {includeSaveButton ? (
+        <Tooltip useSpan={true} content={<p className='leading-5'>
+          Save all pages in the form
+        </p>} dark={true} contentClassName='w-80'>
+          <Button onClick={onSave} type="default" disabled={saving}>
+            {saving ? <Loader className="animate-spin" /> : 'Save full form'}
+          </Button>
+        </Tooltip>
+      ) : (
+        <Button onClick={onSave} type="default" disabled={saving}>
+          {saving ? <Loader className="animate-spin" /> : 'Save'}
+        </Button>
+
+      )}
+
+      <Tooltip useSpan={true} content={<p className='leading-5'>
         This will only validate the form against the full schema. Documents do not need to be valid to be saved, but do need to be valid to be published.
       </p>} dark={true} contentClassName='w-80'>
         <span className='flex flex-row gap-1 items-center'>

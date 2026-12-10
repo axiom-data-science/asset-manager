@@ -371,31 +371,53 @@ const EditDocumentForm = ({
       ? { label: document.label, description: document.description }
       : {}),
   } as unknown as IFormValues)
+  const [editorMode, setEditorMode] = useState<'form' | 'json'>('form')
+  const [jsonValues, setJsonValues] = useState<IFormValues>({ data: (document.data ?? {}) as IFormValues })
+  const jsonForm = { ...defaultForm, fields: defaultForm.fields?.filter((field) => field.id === 'data') }
 
   const [saving, setSaving] = useState(false)
   const auth = useAuth()
   const queryClient = useQueryClient()
 
+  const getFormData = () => {
+    const cleanValues = removeUndefinedAndNullKeys(getters.getFormPayload(formValues, form))
+    const valuesForData = isUsingDataForm ? cleanValues : cleanValues.data as JSON
+    return viewConfig?.editableMetadata
+      ? merge({}, (jsonValues.data ?? {}) as object, (valuesForData ?? {}) as object)
+      : { ...(jsonValues.data as JSON), ...(valuesForData as JSON) }
+  }
+
+  const switchEditor = (mode: 'form' | 'json') => {
+    if (mode === editorMode) return
+    if (mode === 'json') {
+      setJsonValues({ data: getFormData() as IFormValues })
+    } else {
+      const data = jsonValues.data as IFormValues | undefined
+      setFormValues(isUsingDataForm
+        ? { ...(data ?? {}), ...(viewConfig?.editableMetadata ? { label: documentLabel, description: documentDescription } : {}) }
+        : { ...formValues, data })
+    }
+    setEditorMode(mode)
+  }
+
   const onSave = async () => {
     setSaving(true)
+    if (editorMode === 'json' && (jsonValues.data === null || typeof jsonValues.data !== 'object' || Array.isArray(jsonValues.data))) {
+      setErrors([{ field: 'data', message: 'Document data must be a JSON object.' }])
+      setSaving(false)
+      return
+    }
 
-    const cleanValues = removeUndefinedAndNullKeys(
-      // get only form values intended for saving according to the form
-      getters.getFormPayload(formValues, form)
-    )
-    const valuesForData = isUsingDataForm ? cleanValues : cleanValues.data as JSON
-    const mergedData = viewConfig?.editableMetadata
-      ? merge({}, (document.data ?? {}) as object, (valuesForData ?? {}) as object)
-      : {
-        ...(document.data as JSON),
-        ...(valuesForData as JSON),
-      }
+    const cleanValues = editorMode === 'form'
+      ? removeUndefinedAndNullKeys(getters.getFormPayload(formValues, form))
+      : {} as IFormValues
+    const mergedData = editorMode === 'json' ? jsonValues.data : getFormData()
     const fieldMappings = type.data?.field_mappings
     const { label, description } = viewConfig?.editableMetadata
       ? { label: documentLabel, description: documentDescription }
       : getDocumentMetadata({
-        formValues,
-        valuesToSave: cleanValues as IFormValues,
+        formValues: editorMode === 'json' ? mergedData as IFormValues : formValues,
+        valuesToSave: editorMode === 'json' ? mergedData as IFormValues : cleanValues as IFormValues,
         labelPath: fieldMappings?.label,
         descriptionPath: fieldMappings?.description,
       })
@@ -408,11 +430,11 @@ const EditDocumentForm = ({
     } as IDocument
 
     const requiredFieldsOnSave = type.data?.required_fields_on_save
-    const valuesToEval = requiredFieldsOnSave
-      ? viewConfig?.editableMetadata
-        ? formValues
-        : cleanValues
-      : mergedDocument
+    const valuesToEval = editorMode === 'json'
+      ? requiredFieldsOnSave ? mergedData : mergedDocument
+      : requiredFieldsOnSave
+        ? viewConfig?.editableMetadata ? formValues : cleanValues
+        : mergedDocument
     const valid = validateSelected({
       form,
       formValues: valuesToEval as IFormValues,
@@ -496,12 +518,11 @@ const EditDocumentForm = ({
 
   const onValidate = async () => {
     setSaving(true)
-    const valuesToSave = removeUndefinedAndNullKeys(
-      // get only form values intended for saving according to the form
-      getters.getFormPayload(formValues, form)
-    )
+    const valuesToSave = editorMode === 'form'
+      ? removeUndefinedAndNullKeys(getters.getFormPayload(formValues, form))
+      : {} as IFormValues
     const validationData = isUsingDataForm ? valuesToSave : valuesToSave.data as JSON
-    const valuesToValidate = viewConfig?.editableMetadata
+    const valuesToValidate = editorMode === 'json' ? jsonValues.data : viewConfig?.editableMetadata
       ? merge({}, (document.data ?? {}) as object, (validationData ?? {}) as object)
       : valuesToSave
     const valid = await validate({
@@ -524,7 +545,7 @@ const EditDocumentForm = ({
     setValidated(true)
   }
 
-  const includeSaveButton = form.wizard_steps !== undefined || form.pages !== undefined || form.tabs !== undefined
+  const includeSaveButton = editorMode === 'form' && (form.wizard_steps !== undefined || form.pages !== undefined || form.tabs !== undefined)
   const saveButton = (
     <>
 
@@ -587,6 +608,12 @@ const EditDocumentForm = ({
             </div>
           </h1>
           <Errors errors={errors} formRef={formRef} />
+          {(isUsingDataForm || viewConfig?.editableMetadata) && (
+            <div className="flex justify-end gap-1" role="group" aria-label="Document editor">
+              <ShadCNButton type="button" size="xs" variant={editorMode === 'form' ? 'default' : 'outline'} onClick={() => switchEditor('form')}>Form</ShadCNButton>
+              <ShadCNButton type="button" size="xs" variant={editorMode === 'json' ? 'default' : 'outline'} onClick={() => switchEditor('json')}>JSON</ShadCNButton>
+            </div>
+          )}
           {viewConfig?.editableMetadata && (
             <div className="grid gap-4">
               <label className="block text-sm font-medium">
@@ -620,7 +647,7 @@ const EditDocumentForm = ({
               </label>
             </div>
           )}
-          {complexSchema && !hasConfiguredForm && (
+          {editorMode === 'form' && complexSchema && !hasConfiguredForm && (
             <div className="border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
               This schema is too complex for generated fields, so the document data is shown as JSON.
             </div>
@@ -628,13 +655,11 @@ const EditDocumentForm = ({
           <FormCreator
             ref={formRef}
             form={{
-              ...form,
+              ...(editorMode === 'json' ? jsonForm : form),
               label: undefined,
-              settings: {
-                ...form.settings
-              },
+              settings: { ...(editorMode === 'json' ? jsonForm : form).settings },
             }}
-            formValueState={[formValues, setFormValues]}
+            formValueState={editorMode === 'json' ? [jsonValues, setJsonValues] : [formValues, setFormValues]}
             inputOverrides={{
               'custom:file_upload': FileUpload,
               'custom:sample_file_object': SampleFileObject,
@@ -642,9 +667,7 @@ const EditDocumentForm = ({
               'custom:station_search': StationSearch,
               'custom:state_selector': StateSelector,
             }}
-            onChange={() => {
-              setLastUpdate(new Date())
-            }}
+            onChange={() => setLastUpdate(new Date())}
             SubmitButton={includeSaveButton && saveButton}
           />
           {!includeSaveButton && (

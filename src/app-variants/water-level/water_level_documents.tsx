@@ -1,4 +1,5 @@
 import ShareDocument from "@/components/custom/share-document"
+import { useAuth } from "@/auth/useAuth"
 
 import Link from "@/manage/components/link"
 import Table from "@/manage/components/table"
@@ -13,6 +14,7 @@ import { Share } from "lucide-react"
 import type { ReactElement, ReactNode } from "react"
 
 const WaterLevelDocuments = ({ Heading, filter }: { Heading?: ReactNode, filter?: IPostgrestFilter }): ReactElement => {
+    const auth = useAuth()
     const [context] = useAtom(contextStateAtom)
     const waterLevelType = context.object_type_by_slug['water_level']
     const { data, isLoading, error } = useDocumentList({
@@ -42,7 +44,7 @@ const WaterLevelDocuments = ({ Heading, filter }: { Heading?: ReactNode, filter?
                                     cellClassName: 'flex flex-row gap-2 items-center',
                                     accessor: (r) => (
                                         <>
-                                            {r.can_modify === true ? (
+                                            {r.can_modify === true || auth.isAdmin ? (
                                                 <Link to={{
                                                     pathname: `/edit-document/${r.uuid}`,
                                                     search: new URLSearchParams({

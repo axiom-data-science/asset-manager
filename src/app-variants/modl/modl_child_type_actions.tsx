@@ -1,4 +1,5 @@
 import ButtonLink from '@/manage/components/button_link'
+import { useAuth } from '@/auth/useAuth'
 import { buildCreateDocumentUrl } from '@/manage/document/create_url'
 import Link from '@/manage/components/link'
 import type { IDocument, IHydratedExpectedChildType, IObjectType } from '@/types/types'
@@ -40,6 +41,7 @@ const MODLChildTypeActions = ({
   existingChildren = [],
   layout = 'default',
 }: MODLChildTypeActionsProps): ReactElement => {
+  const auth = useAuth()
   const variableMetadataActions = getChildActions(expectedChildTypes, isVariableMetadataType)
   const dataCollectionActions = getChildActions(expectedChildTypes, isDataCollectionType)
   const otherActions = getChildActions(
@@ -79,7 +81,7 @@ const MODLChildTypeActions = ({
     <ul className="flex flex-col gap-1">
       {children.map((child) => (
         <li key={child.uuid}>
-          {child.can_modify && child.lock_sub === null ? (
+          {child.can_modify || auth.isAdmin ? (
             <Link
               to={{
                 pathname: `/edit-document/${child.uuid}`,
@@ -93,9 +95,7 @@ const MODLChildTypeActions = ({
               {child.label}
             </Link>
           ) : (
-            <Link to={`/edit-document/${child.uuid}`} className="text-sm">
-              {child.label}
-            </Link>
+            <span className="text-sm">{child.label}</span>
           )}
         </li>
       ))}

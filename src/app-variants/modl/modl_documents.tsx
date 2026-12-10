@@ -178,6 +178,7 @@ const MODLRecord = ({
   objectType: IObjectType
   children: MODLDocument[]
 }): ReactElement => {
+  const auth = useAuth()
   const RecordChildTypeActions = (props: MODLChildTypeActionsProps) => (
     <MODLChildTypeActions {...props} layout="record" existingChildren={children} />
   )
@@ -186,7 +187,7 @@ const MODLRecord = ({
     <Collapsible defaultOpen={false}>
       <section className="rounded-md bg-slate-100 p-4">
         <div className="flex flex-wrap items-center gap-2">
-          {document.can_modify ? (
+          {document.can_modify || auth.isAdmin ? (
             <Link
               to={{
                 pathname: `/edit-document/${document.uuid}`,
@@ -199,9 +200,7 @@ const MODLRecord = ({
               {document.label}
             </Link>
           ) : (
-            <Link to={`/edit-document/${document.uuid}`} className="font-bold">
-              {document.label}
-            </Link>
+            <span className="font-bold">{document.label}</span>
           )}
           <ShareDocument
             document={document}

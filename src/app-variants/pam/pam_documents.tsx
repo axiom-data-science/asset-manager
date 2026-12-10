@@ -195,9 +195,9 @@ const PAMDocuments = ({
                 <Collapsible key={project.uuid}>
                     <section className="rounded-md bg-slate-100 p-3">
                         <div className="flex items-center gap-2">
-                            <Link to={`/edit-document/${project.uuid}`} className="font-semibold">
-                                {project.label}
-                            </Link>
+                            {project.can_modify || auth.isAdmin ? (
+                                <Link to={`/edit-document/${project.uuid}`} className="font-semibold">{project.label}</Link>
+                            ) : <span className="font-semibold">{project.label}</span>}
                             {siteType && (
                                 <PAMCreateChildLink
                                     parentDocument={project}
@@ -222,9 +222,9 @@ const PAMDocuments = ({
                                     <Collapsible key={site.uuid}>
                                         <div className="rounded bg-white p-2">
                                             <div className="flex items-center gap-2">
-                                                <Link to={`/edit-document/${site.uuid}`} className="text-sm font-medium">
-                                                    {site.label}
-                                                </Link>
+                                                {site.can_modify || auth.isAdmin ? (
+                                                    <Link to={`/edit-document/${site.uuid}`} className="text-sm font-medium">{site.label}</Link>
+                                                ) : <span className="text-sm font-medium">{site.label}</span>}
                                                 {deploymentType && (
                                                     <PAMCreateChildLink
                                                         parentDocument={site}
@@ -249,9 +249,9 @@ const PAMDocuments = ({
                                                         <ul className="flex flex-col gap-1">
                                                             {(data.deploymentsBySite[site.uuid] ?? []).map((deployment) => (
                                                                 <li key={deployment.uuid}>
-                                                                    <Link to={`/edit-document/${deployment.uuid}`} className="text-sm">
-                                                                        {deployment.label}
-                                                                    </Link>
+                                                                    {deployment.can_modify || auth.isAdmin ? (
+                                                                        <Link to={`/edit-document/${deployment.uuid}`} className="text-sm">{deployment.label}</Link>
+                                                                    ) : <span className="text-sm">{deployment.label}</span>}
                                                                 </li>
                                                             ))}
                                                         </ul>

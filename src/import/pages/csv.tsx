@@ -32,7 +32,7 @@ import type {
   ImportRelationshipRule,
   ImportSourceAdapter,
 } from '../types'
-import type { IObjectType } from '@/types/types'
+import type { IObjectSchema, IObjectType } from '@/types/types'
 import {
   fetchDocumentsByDataFieldValues,
   fetchExistingImportDocuments,
@@ -70,7 +70,7 @@ import {
 import type { ImportConflictAction } from '../reconciliation'
 import contextStateAtom from '@/state/contextStateAtom'
 import { useAtom } from 'jotai'
-import { omit } from 'lodash-es'
+import { isEqual, omit } from 'lodash-es'
 import { uploadedImportSourcesAtom } from '../state/uploadedImportSources'
 import {
   clearCSVRelationshipRule,
@@ -85,6 +85,9 @@ import { fetchRelationships, postRelationship } from '@/manage/relationship/serv
 import { useAuth } from '@/auth/useAuth'
 import { composeWorkbookByTabLookups, type ParsedWorkbookSheet } from '../workbook'
 import { selectWorkbookSheets } from '../workbook_selection'
+import { createImportAllTypeCreationAdapter, inferImportSchema } from '../create_import_object_type'
+
+const provisionWorkbookType = createImportAllTypeCreationAdapter()
 
 const csvField = {
   id: 'csv-file',
@@ -1196,6 +1199,7 @@ const CSVImportPage = ({
   const [uploadMultipleFiles, setUploadMultipleFiles] = useState(false)
   const [schemaChoiceValues, setSchemaChoiceValues] = useState<Record<string, string>>({})
   const [selectedWorkbookTypes, setSelectedWorkbookTypes] = useState<Record<string, string>>({})
+  const [workbookSchemaOverrides, setWorkbookSchemaOverrides] = useState<Record<string, string>>({})
   const [uploadKey, setUploadKey] = useState(0)
   const sourceSequence = useRef(0)
   const [isLoadingRecords, setIsLoadingRecords] = useState(false)
@@ -1220,6 +1224,8 @@ const CSVImportPage = ({
     () => new Set()
   )
   const [isReadingWorkbook, setIsReadingWorkbook] = useState(false)
+  const [isAddingWorkbook, setIsAddingWorkbook] = useState(false)
+  const workbookProvisionedTypes = useRef(new Set<string>())
   const [relationshipResults, setRelationshipResults] = useState<
     ImportRelationshipPersistenceResult[]
   >([])
@@ -1231,7 +1237,7 @@ const CSVImportPage = ({
   const [ignoredRelationshipRows, setIgnoredRelationshipRows] = useState<Set<string>>(() => new Set())
   const [isLinkingRelationships, setIsLinkingRelationships] = useState(false)
   const [relationshipError, setRelationshipError] = useState<string>()
-  const [contextState] = useAtom(contextStateAtom)
+  const [contextState, setContextState] = useAtom(contextStateAtom)
   const auth = useAuth()
   const [, setUploadedImportSources] = useAtom(uploadedImportSourcesAtom)
   const activeSource = sources.find((source) => source.sourceId === activeSourceId) ?? null
@@ -1884,7 +1890,8 @@ const CSVImportPage = ({
     configuredSource?: CSVImportSourceConfig,
     workbookFileName?: string,
     explicitWorkbookFields = false,
-    workbookRelationshipRule?: ImportRelationshipRule
+    workbookRelationshipRule?: ImportRelationshipRule,
+    resolvedTarget?: { objectType: IObjectType; schema: IObjectSchema }
   ) => {
     setCompletedSourceIds(new Set())
     const sourceConfig = configuredSource ?? resolveCSVImportSourceConfig(effectiveViewConfig, fileName)
@@ -1894,11 +1901,11 @@ const CSVImportPage = ({
     const choiceSource = { config: sourceConfig, schemaChoiceValue }
     const role = workbookRelationshipRule ? 'child' : resolveCSVImportSourceRole(effectiveViewConfig, sourceConfig)
     const typeSlug = sourceConfig.typeSlug
-    const existingType = contextState.object_type_by_slug[typeSlug]
-    const existingSchema = existingType
+    const existingType = resolvedTarget?.objectType ?? contextState.object_type_by_slug[typeSlug]
+    const existingSchema = (resolvedTarget?.schema.json_schema as JSONSchema6 | undefined) ?? (existingType
       ? (contextState.object_schema_defaults_by_object_type_uuid[existingType.uuid]?.json_schema as
         JSONSchema6 | undefined)
-      : undefined
+      : undefined)
     sourceSequence.current += 1
     const sourceId = createSourceId(typeSlug, sourceSequence.current, sourceConfig.key)
     const headers = parsed.headers.map((header) => header.key)
@@ -1976,6 +1983,8 @@ const CSVImportPage = ({
     setActiveWorkbookFileName(undefined)
     setSchemaChoiceValues({})
     setSelectedWorkbookTypes({})
+    workbookProvisionedTypes.current.clear()
+    setWorkbookSchemaOverrides({})
     try {
       const { parseWorkbookFile } = await import('../workbook')
       const parsedSheets = await parseWorkbookFile(file)
@@ -1983,22 +1992,6 @@ const CSVImportPage = ({
         viewConfig.workbookComposition === 'tab-lookups' || parsedSheets.some(({ name }) => name === '_fields' || name === '_workbook')
           ? composeWorkbookByTabLookups(parsedSheets)
           : parsedSheets
-      for (const { name, parsed, objectTypeSlug, schemaUuid, schemaVersion } of sheets) {
-        if (!objectTypeSlug) continue
-        const objectType = contextState.object_type_by_slug[objectTypeSlug]
-        const schema = objectType && contextState.object_schema_defaults_by_object_type_uuid[objectType.uuid]
-        if (!schema) {
-          throw new Error(`The workbook requires a registered object type and default schema for ${objectTypeSlug}.`)
-        }
-        if ((schemaUuid && schema.uuid !== schemaUuid) || (schemaVersion && String(schema.version) !== schemaVersion)) {
-          throw new Error(`The workbook schema for ${objectTypeSlug} differs from the registered default schema.`)
-        }
-        const paths = new Set(getCSVSchemaFields(schema.json_schema as JSONSchema6).map(({ path }) => path))
-        const unknownFields = parsed.headers.map(({ key }) => key).filter((key) => !paths.has(key))
-        if (unknownFields.length > 0) {
-          throw new Error(`The ${name} worksheet maps to unknown schema fields: ${unknownFields.join(', ')}.`)
-        }
-      }
       if (sheets.length === 0) throw new Error('The workbook has no worksheets with headers.')
       setPendingWorkbook({ fileName: file.name, sheets })
       setActiveWorkbookFileName(file.name)
@@ -2025,8 +2018,15 @@ const CSVImportPage = ({
         : sourceConfig
     const declaredType = pendingWorkbook?.sheets.find(({ name }) => name === sheetName)?.objectTypeSlug
     const selectedTypeUuid = selectedWorkbookTypes[sheetName]
-    if (declaredType && selectedTypeUuid === undefined) {
-      return { ...workbookSourceConfig, typeSlug: declaredType, typeKnown: true, mapping: 'assumed' }
+    if (declaredType) {
+      const selectedType = selectedTypeUuid ? contextState.object_type_by_uuid[selectedTypeUuid] : undefined
+      return {
+        ...workbookSourceConfig,
+        typeSlug: selectedType?.slug ?? declaredType,
+        typeKnown: true,
+        mapping: 'assumed',
+        schemaChoice: undefined,
+      }
     }
     if (selectedTypeUuid === undefined) return workbookSourceConfig
     const selectedType = selectedTypeUuid
@@ -2073,8 +2073,8 @@ const CSVImportPage = ({
     }
   }
 
-  const addSelectedWorkbookSheets = () => {
-    if (!pendingWorkbook) return
+  const addSelectedWorkbookSheets = async () => {
+    if (!pendingWorkbook || isAddingWorkbook) return
     const sheets = selectWorkbookSheets(pendingWorkbook.sheets, selectedWorkbookSheets)
     const missingParent = sheets.find(({ parentWorksheet }) => parentWorksheet && !selectedWorkbookSheets.has(parentWorksheet))
     if (missingParent) {
@@ -2082,21 +2082,150 @@ const CSVImportPage = ({
       return
     }
     setLoadError(undefined)
-    for (const sheet of sheets) {
-      const sheetFileName = `${sheet.name}.csv`
-      addSource(
-        sheet.text,
-        sheet.parsed,
-        sheetFileName,
-        resolveWorkbookSheetSourceConfig(sheet.name),
-        pendingWorkbook.fileName,
-        Boolean(sheet.objectTypeSlug),
-        sheet.relationshipRule
-      )
+    setIsAddingWorkbook(true)
+    try {
+      const configs = new Map(sheets.map((sheet) => [sheet.name, resolveWorkbookSheetSourceConfig(sheet.name)]))
+      for (const { name, parentWorksheet } of sheets) {
+        if (parentWorksheet && configs.get(parentWorksheet)?.typeSlug === configs.get(name)?.typeSlug) {
+          throw new Error('A workbook relationship needs different parent and child types for ' + name + '.')
+        }
+      }
+      const targets = new Map<string, { objectType: IObjectType; schema: IObjectSchema }>()
+      const checkSchema = (sheet: ParsedWorkbookSheet, schema: JSONSchema6) => {
+        const paths = new Set(getCSVSchemaFields(schema).map(({ path }) => path))
+        const unknown = sheet.parsed.headers.map(({ key }) => key).filter((key) => !paths.has(key))
+        if (unknown.length) {
+          throw new Error(`The ${sheet.name} worksheet maps to unknown schema fields: ${unknown.join(', ')}.`)
+        }
+      }
+      const plans = await Promise.all(sheets.filter(({ objectTypeSlug }) => objectTypeSlug).map(async (sheet) => {
+        const config = configs.get(sheet.name)!
+        const objectType = contextState.object_type_by_slug[config.typeSlug]
+        const registered = objectType && contextState.object_schema_defaults_by_object_type_uuid[objectType.uuid]
+        if (registered && !selectedWorkbookTypes[sheet.name] && !workbookProvisionedTypes.current.has(config.typeSlug) &&
+          !isEqual(registered.json_schema, sheet.embeddedSchema) &&
+          ((sheet.schemaUuid && sheet.schemaUuid !== registered.uuid) ||
+            (sheet.schemaVersion && sheet.schemaVersion !== String(registered.version)))) {
+          throw new Error(`The workbook schema for ${sheet.name} differs from the registered default. Choose a type override to use its current schema.`)
+        }
+        const override = !registered && workbookSchemaOverrides[sheet.name]?.trim()
+        const schema = (registered?.json_schema as JSONSchema6 | undefined) ?? (override ? JSON.parse(override) as JSONSchema6 : sheet.embeddedSchema)
+        if (override && (!schema || typeof schema !== 'object' || Array.isArray(schema))) {
+          throw new Error('Enter a JSON Schema object for ' + sheet.name + '.')
+        }
+        if (schema) checkSchema(sheet, schema)
+        if (registered && objectType) {
+          targets.set(config.typeSlug, { objectType, schema: registered })
+          return { sheet, config, schema, records: [] }
+        }
+        if (!auth.user?.access_token) throw new Error('Sign in to create the workbook type or default schema.')
+        const columns = sheet.parsed.headers.map(({ key }) => key)
+        const sampleColumns = columns.map((column) =>
+          sheet.parsed.data.every((row) => String(row[column] ?? '').trim() === '') ? 'text' : ''
+        )
+        const extraSample = sheet.parsed.data.length && sampleColumns.some(Boolean)
+          ? '\n' + sampleColumns.join(',') : ''
+        const adapter = createCSVImportAdapter({
+          id: sheet.name,
+          text: sheet.text + extraSample,
+          mapping: {
+            dataColumns: columns,
+            omitEmptyValues: true,
+            fieldMappings: Object.fromEntries(columns.map((column) => [column, column])),
+          },
+        })
+        const signal = new AbortController().signal
+        const candidates = schema ? [] : await adapter.discover({ url: adapter.defaultImportUrl, signal })
+        const records = await Promise.all(candidates.map((candidate) => adapter.load({ candidate, signal })))
+        return { sheet, config, schema, records }
+      }))
+      const plansByType = new Map<string, typeof plans>()
+      for (const plan of plans) {
+        const slug = plan.config.typeSlug
+        const group = plansByType.get(slug) ?? []
+        group.push(plan)
+        plansByType.set(slug, group)
+      }
+      const pendingTargets = await Promise.all([...plansByType.values()].map(async (group) => {
+        const { config } = group[0]
+        const supplied = group.flatMap(({ schema }) => schema ? [schema] : [])
+        if (supplied.some((schema) => !isEqual(schema, supplied[0]))) {
+          throw new Error('The selected worksheets specify different schemas for ' + config.typeSlug + '.')
+        }
+        const records = group.flatMap((plan) => plan.records)
+        if (!supplied[0] && records.length === 0) {
+          throw new Error('Add sample rows for ' + config.typeSlug + ' so its default schema can be inferred.')
+        }
+        const schema = supplied[0] ?? await inferImportSchema({
+          type: config.typeSlug,
+          label: config.label,
+          sourceAdapter: {},
+        }, { records })
+        for (const { sheet } of group) checkSchema(sheet, schema)
+        return { config, schema, records, group }
+      }))
+      const signal = new AbortController().signal
+      for (const { config, schema, records, group } of pendingTargets) {
+        if (!targets.has(config.typeSlug)) {
+          await provisionWorkbookType({
+            source: {
+              type: config.typeSlug,
+              label: csvFileNameToTypeLabel(config.typeSlug),
+              sourceAdapter: { schema },
+            },
+            plan: { records },
+            schema,
+            token: auth.user!.access_token,
+            signal,
+            onResolved: (objectType, defaultSchema) => {
+              targets.set(config.typeSlug, { objectType, schema: defaultSchema })
+              workbookProvisionedTypes.current.add(config.typeSlug)
+              setContextState((current) => ({
+                ...current,
+                object_type: [...current.object_type.filter(({ uuid }) => uuid !== objectType.uuid), objectType],
+                object_type_by_uuid: { ...current.object_type_by_uuid, [objectType.uuid]: objectType },
+                object_type_by_slug: { ...current.object_type_by_slug, [objectType.slug]: objectType },
+                object_schema: [...current.object_schema.filter(({ uuid }) => uuid !== defaultSchema.uuid), defaultSchema],
+                object_schema_by_uuid: { ...current.object_schema_by_uuid, [defaultSchema.uuid]: defaultSchema },
+                object_schema_by_slug: { ...current.object_schema_by_slug, [defaultSchema.slug]: defaultSchema },
+                object_schema_defaults_by_object_type_uuid: {
+                  ...current.object_schema_defaults_by_object_type_uuid,
+                  [objectType.uuid]: defaultSchema,
+                },
+              }))
+            },
+          })
+        }
+        for (const { sheet } of group) {
+          checkSchema(sheet, targets.get(config.typeSlug)!.schema.json_schema as JSONSchema6)
+        }
+      }
+      for (const sheet of sheets) {
+        const config = configs.get(sheet.name)!
+        const rule = sheet.relationshipRule
+        addSource(
+          sheet.text,
+          sheet.parsed,
+          `${sheet.name}.csv`,
+          config,
+          pendingWorkbook.fileName,
+          Boolean(sheet.objectTypeSlug),
+          rule && {
+            ...rule,
+            parentObjectTypeSlug: configs.get(sheet.parentWorksheet!)!.typeSlug,
+            childObjectTypeSlug: config.typeSlug,
+          },
+          targets.get(config.typeSlug)
+        )
+      }
+      setActiveWorkbookFileName(pendingWorkbook.fileName)
+      setPendingWorkbook(undefined)
+      setSelectedWorkbookSheets(new Set())
+    } catch (error) {
+      setLoadError(formatCSVRecordsError(error))
+    } finally {
+      setIsAddingWorkbook(false)
     }
-    setActiveWorkbookFileName(pendingWorkbook.fileName)
-    setPendingWorkbook(undefined)
-    setSelectedWorkbookSheets(new Set())
   }
 
   const removeCurrentWorkbook = () => {
@@ -2655,7 +2784,7 @@ const CSVImportPage = ({
                 <div className="flex min-w-0 items-center gap-3">
                   <Button
                     variant="outline"
-                    disabled={isReadingWorkbook || (sources.length > 0 && Boolean(activeWorkbookFileName))}
+                    disabled={isAddingWorkbook || isReadingWorkbook || (sources.length > 0 && Boolean(activeWorkbookFileName))}
                     onClick={() => workbookInputRef.current?.click()}
                   >
                     <FileSpreadsheet size={16} />
@@ -2682,7 +2811,7 @@ const CSVImportPage = ({
                   <Button
                     size="icon"
                     variant="outline"
-                    disabled={isReadingWorkbook}
+                    disabled={isReadingWorkbook || isAddingWorkbook}
                     aria-label="Remove workbook and all sheets"
                     title="Remove workbook and all sheets"
                     onClick={removeCurrentWorkbook}
@@ -2841,6 +2970,10 @@ const CSVImportPage = ({
                                 ? contextState.object_type_by_slug[sourceConfig.typeSlug]?.uuid ?? ''
                                 : ''
                               const assumedTypeUuid = selectedWorkbookTypes[sheet.name] ?? defaultTypeUuid
+                              const targetType = contextState.object_type_by_slug[sourceConfig.typeSlug]
+                              const targetSchema = targetType && contextState.object_schema_defaults_by_object_type_uuid[targetType.uuid]
+                              const targetAction = !targetType ? 'Create type and default schema'
+                                : !targetSchema ? 'Create default schema' : 'Use existing default schema'
                               const assumedObjectType = assumedTypeUuid
                                 ? contextState.object_type_by_uuid[assumedTypeUuid]
                                 : undefined
@@ -2864,6 +2997,7 @@ const CSVImportPage = ({
                                       id={`workbook-sheet-${index}`}
                                       type="checkbox"
                                       checked={selectedWorkbookSheets.has(sheet.name)}
+                                      disabled={isAddingWorkbook}
                                       onChange={(event) =>
                                         setSelectedWorkbookSheets((current) => {
                                           const next = new Set(current)
@@ -2926,12 +3060,12 @@ const CSVImportPage = ({
                                     ) : <span />}
                                     <div className="min-w-0">
                                       <label className="flex w-fit max-w-full items-center gap-2 text-xs">
-                                        <span>Assumed type</span>
+                                        <span>{sheet.objectTypeSlug ? 'Type override' : 'Assumed type'}</span>
                                         <select
                                           className="h-8 w-auto max-w-80 border bg-white px-1 text-xs"
-                                          aria-label={`Assumed type for ${sheet.name}`}
-                                          value={assumedTypeUuid}
-                                          disabled={Boolean(sheet.objectTypeSlug)}
+                                          aria-label={(sheet.objectTypeSlug ? 'Type override for ' : 'Assumed type for ') + sheet.name}
+                                          value={sheet.objectTypeSlug ? selectedWorkbookTypes[sheet.name] ?? '' : assumedTypeUuid}
+                                          disabled={isAddingWorkbook}
                                           onChange={(event) =>
                                             setSelectedWorkbookTypes((current) => ({
                                               ...current,
@@ -2939,7 +3073,7 @@ const CSVImportPage = ({
                                             }))
                                           }
                                         >
-                                          <option value="">None</option>
+                                          <option value="">{sheet.objectTypeSlug ? 'Use workbook type' : 'None'}</option>
                                           {availableObjectTypes.map((objectType) => (
                                             <option key={objectType.uuid} value={objectType.uuid}>
                                               {objectType.label} ({objectType.slug})
@@ -2951,8 +3085,24 @@ const CSVImportPage = ({
                                         className="mt-1 block w-full truncate text-xs text-gray-600"
                                         title={`Resolved as: ${assumedType}`}
                                       >
-                                        Resolved as: {assumedType}
+                                        {sheet.objectTypeSlug ? sourceConfig.typeSlug + " (" + targetAction + ")" : "Resolved as: " + assumedType}
                                       </span>
+                                      {sheet.objectTypeSlug && !targetSchema && (
+                                        <details className="mt-1 text-xs">
+                                          <summary>Override new schema</summary>
+                                          <textarea
+                                            className="mt-1 w-full rounded border p-1 font-mono"
+                                            aria-label={'JSON Schema for ' + sheet.name}
+                                            value={workbookSchemaOverrides[sheet.name] ?? ''}
+                                            placeholder="Optional JSON Schema"
+                                            disabled={isAddingWorkbook}
+                                            onChange={(event) => setWorkbookSchemaOverrides((current) => ({
+                                              ...current,
+                                              [sheet.name]: event.target.value,
+                                            }))}
+                                          />
+                                        </details>
+                                      )}
                                     </div>
                                   </div>
                                 </div>
@@ -2970,19 +3120,20 @@ const CSVImportPage = ({
                             <Button
                               size="xs"
                               variant="outline"
+                              disabled={isAddingWorkbook}
                               onClick={removeCurrentWorkbook}
                             >
                               Cancel
                             </Button>
                             <Button
                               size="xs"
-                              disabled={selectedWorkbookSheets.size === 0 || selectedWorkbookSheetsMissingChoices}
+                              disabled={isAddingWorkbook || selectedWorkbookSheets.size === 0 || selectedWorkbookSheetsMissingChoices}
                               title={selectedWorkbookSheetsMissingChoices
                                 ? 'Select the required option for every selected sheet first'
                                 : undefined}
                               onClick={addSelectedWorkbookSheets}
                             >
-                              Add {selectedWorkbookSheets.size} selected sheets
+                              {isAddingWorkbook ? "Preparing workbook..." : "Add " + selectedWorkbookSheets.size + " selected sheets"}
                             </Button>
                           </div>
                         </div>

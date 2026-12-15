@@ -1,5 +1,40 @@
 # Import Refactor Handoff
 
+## Resume on December 15, 2026
+
+Continue on the self-describing-spreadsheet-import branch. The next task is
+authenticated browser validation with an intended test backend and an account
+that can create object types, schemas, documents, and relationships.
+
+The local workbook, CSV mapping, and shared type-creation suites passed
+(58 tests), as did the TypeScript build. Live browser validation is pending.
+
+1. Open the generic Import CSV page and select Excel workbook (.xlsx). Upload
+   outputs/pam-workbook-tests/pam-project-contributors-test.xlsx with PAM
+   types installed. Confirm the preview plans to reuse the existing default
+   schema, friendly headings map automatically, and one project imports with
+   two contributors. Verify the saved document.
+2. Upload outputs/pam-workbook-tests/pam-project-linked-sites-test.xlsx.
+   Keep both root sheets selected. Verify one project and two sites, both
+   parent links, and numeric coordinates and depths in the saved site data.
+   Use fresh test data or review duplicate handling if the sample was used before.
+3. Download a template for a registered default schema. Fill a record and any
+   nested item sheets, then reupload and verify values, array membership, and
+   schema selection. To test portable creation, upload with a fresh type slug
+   (update its object entries in both _tabs and _schemas), or use a test
+   environment missing the type. Upload alone should perform no writes. Add
+   selected sheets should create the type and default schema. Final Import
+   should create the records. Reupload to verify reuse.
+4. Exercise an earlier workbook without _schemas using a fresh slug and sample
+   rows. Confirm default schema inference. Also check an existing type with
+   no default schema, the existing-type override, and the optional JSON Schema
+   override. Confirm each path uses the intended schema without duplicate types
+   or schemas.
+5. Smoke-test a legacy PAM workbook on /import/csv/pam and an ordinary XLSX
+   on the generic route. Record the browser outcomes and any backend errors
+   here before changing the implementation.
+
+
 ## Schema-based workbook templates
 
 From the generic CSV import page, choose **Excel workbook (.xlsx)** and select a
@@ -15,6 +50,15 @@ arrays. Workbook-only ID columns join these sheets and are omitted from data.
 - `_lookups` names worksheet columns to join. A root-to-root lookup uses two
   mapped schema fields and a relationship predicate. The importer supports one
   document parent rule per child worksheet. Both roots must be selected.
+
+- `_schemas` carries an exported schema as ordered JSON string chunks so the
+  template can create the default schema in another environment.
+
+The upload preview identifies which types and schemas will be reused or created.
+Adding selected sheets provisions missing targets and keeps record creation in
+the later import step. Earlier workbooks without an embedded schema infer one
+from the mapped rows when needed. The preview offers an existing type override
+and an optional JSON Schema override for a new default schema.
 
 The template download covers one registered default schema. Multi-type
 workbooks can declare their own document lookups. The existing PAM route still

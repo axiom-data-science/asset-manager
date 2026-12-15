@@ -27,6 +27,8 @@ const testPorts = vi.hoisted(() => ({
     fetchDocumentsByDataFieldValues: vi.fn(async (): Promise<IDocument[]> => []),
     fetchObjectTypes: vi.fn(async (): Promise<IObjectType[]> => []),
     fetchObjectSchemas: vi.fn(async (): Promise<IObjectSchema[]> => []),
+    postObjectType: vi.fn(),
+    postObjectSchema: vi.fn(),
     postDocument: vi.fn(async ({ document }: { document: Record<string, unknown> }) => ({
         ...document,
         uuid: 'fixture-imported-document',
@@ -64,8 +66,8 @@ vi.mock('@/manage/document/services', () => ({
     postDocument: testPorts.postDocument,
     patchDocument: testPorts.patchDocument,
 }))
-vi.mock('@/manage/object_type/services', () => ({ fetchObjectTypes: testPorts.fetchObjectTypes }))
-vi.mock('@/manage/object_schema/services', () => ({ fetchObjectSchemas: testPorts.fetchObjectSchemas }))
+vi.mock('@/manage/object_type/services', () => ({ fetchObjectTypes: testPorts.fetchObjectTypes, postObjectType: testPorts.postObjectType }))
+vi.mock('@/manage/object_schema/services', () => ({ fetchObjectSchemas: testPorts.fetchObjectSchemas, postObjectSchema: testPorts.postObjectSchema }))
 vi.mock('@/manage/relationship/services', () => ({
     postRelationship: testPorts.postRelationship,
     fetchRelationships: testPorts.fetchRelationships,
@@ -701,6 +703,52 @@ describe('CSV mapping editor fixture', () => {
         expect(testPorts.postDocument).toHaveBeenCalledTimes(postDocumentCallsBefore)
         expect(testPorts.patchDocument).toHaveBeenCalledTimes(patchDocumentCallsBefore)
         expect(testPorts.postRelationship).toHaveBeenCalledTimes(relationshipCallsBefore)
+    })
+
+    it.each(['embedded', 'inferred'] as const)('provisions an unknown workbook type with a %s schema before importing', async (mode) => {
+        const { user } = mountProductionCSVPage(undefined, {
+            viewConfig: { mapping: 'required', relationships: 'user-configured' },
+        })
+        const fixture = createCSVMappingFixture().contextState
+        const type = { ...fixture.object_type[0], uuid: 'workbook-new-type', slug: 'workbook_new_type' }
+        const schema = { type: 'object' as const, properties: { name: { type: 'string' as const } } }
+        const defaultSchema = {
+            ...fixture.object_schema[0], uuid: 'workbook-new-schema', slug: 'workbook_new_type_default',
+            object_type_uuid: type.uuid, json_schema: schema, is_type_default: true,
+        }
+        testPorts.postObjectType.mockResolvedValueOnce(type)
+        testPorts.postObjectSchema.mockImplementationOnce(async ({ object_schema }) => {
+            const saved = { ...defaultSchema, json_schema: object_schema.json_schema }
+            testPorts.fetchObjectSchemas.mockResolvedValueOnce([saved])
+            return saved
+        })
+        const template = createWorkbookTemplateSheets(type.slug, 'source-environment-schema', schema)
+        template[0].rows.push(['1', 'New workbook record'])
+        const sheets = mode === 'embedded' ? template : template.filter(({ name }) => name !== '_schemas')
+        const file = new File([new Uint8Array(writeWorkbookTemplate(sheets))], 'new-type.xlsx', {
+            type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        })
+        const typeWrites = testPorts.postObjectType.mock.calls.length
+        const schemaWrites = testPorts.postObjectSchema.mock.calls.length
+        const documentWrites = testPorts.postDocument.mock.calls.length
+
+        await user.click(screen.getByRole('button', { name: 'Excel workbook (.xlsx)' }))
+        await user.upload(screen.getByLabelText('Choose Excel workbook'), file)
+        await screen.findByText(/Create type and default schema/)
+        expect(testPorts.postObjectType).toHaveBeenCalledTimes(typeWrites)
+        expect(testPorts.postObjectSchema).toHaveBeenCalledTimes(schemaWrites)
+        await user.click(screen.getByRole('button', { name: 'Add 1 selected sheets' }))
+        await within(await screen.findByRole('region', { name: 'CSV sources' })).findByRole('button', { name: 'Records.csv' })
+
+        expect(testPorts.postObjectType).toHaveBeenCalledTimes(typeWrites + 1)
+        expect(testPorts.postObjectType).toHaveBeenLastCalledWith(expect.objectContaining({
+            object_type: expect.objectContaining({ slug: type.slug }),
+        }))
+        expect(testPorts.postObjectSchema).toHaveBeenCalledTimes(schemaWrites + 1)
+        expect(testPorts.postObjectSchema).toHaveBeenLastCalledWith(expect.objectContaining({
+            object_schema: expect.objectContaining({ object_type_uuid: type.uuid, json_schema: mode === 'embedded' ? schema : expect.any(Object) }),
+        }))
+        expect(testPorts.postDocument).toHaveBeenCalledTimes(documentWrites)
     })
 
     it('imports a completed schema template through the generic workflow without manual mapping', async () => {

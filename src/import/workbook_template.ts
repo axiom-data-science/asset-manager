@@ -84,6 +84,10 @@ export const createWorkbookTemplateSheets = (
         { name: '_tabs', rows: tabs },
         { name: '_fields', rows: fieldsRows },
         { name: '_lookups', rows: lookups },
+        { name: '_schemas', rows: [
+            ['object', 'jsonChunk'],
+            ...(JSON.stringify(schema).match(/[\s\S]{1,12000}/g) ?? []).map((chunk) => [objectTypeSlug, JSON.stringify(chunk)]),
+        ] },
     ]
 }
 

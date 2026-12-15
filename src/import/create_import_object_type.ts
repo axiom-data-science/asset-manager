@@ -1,5 +1,5 @@
 import type { JSONSchema6 } from 'json-schema'
-import type { IObjectType } from '@/types/types'
+import type { IObjectSchema, IObjectType } from '@/types/types'
 import type {
     fetchObjectTypes,
     postObjectType,
@@ -10,15 +10,21 @@ import type {
 } from '@/manage/object_schema/services'
 import type { ImportAllPlanSource, ImportAllSourcePlan } from './import_all_plan'
 
+type TypeCreationSource = Pick<ImportAllPlanSource, 'type' | 'label'> & {
+    sourceAdapter: Partial<Pick<ImportAllPlanSource['sourceAdapter'], 'schema' | 'id'>>
+}
+type TypeCreationPlan = Pick<ImportAllSourcePlan, 'records'>
+
 type ImportAllTypeCreationServices = {
     fetchObjectTypes: typeof fetchObjectTypes
     fetchObjectSchemas: typeof fetchObjectSchemas
     createObjectType: typeof postObjectType
     createObjectSchema: typeof postObjectSchema
-    inferSchema: (source: ImportAllPlanSource, plan: ImportAllSourcePlan) => Promise<JSONSchema6>
+    inferSchema: (source: TypeCreationSource, plan: TypeCreationPlan) => Promise<JSONSchema6>
 }
 
-const inferImportSchema = async (source: ImportAllPlanSource, plan: ImportAllSourcePlan) => {
+export const inferImportSchema = async (source: TypeCreationSource, plan: TypeCreationPlan) => {
+    if (source.sourceAdapter.schema) return source.sourceAdapter.schema
     const [{ quicktypeJSON }, { findEnumProperties, removeAllEnumAtPath }] = await Promise.all([
         import('./pages/select_object_type_for_import'),
         import('./pages/select_object_type_for_import/schema_enum_utils'),
@@ -30,7 +36,7 @@ const inferImportSchema = async (source: ImportAllPlanSource, plan: ImportAllSou
     )
     const generatedSchema = JSON.parse(generated.lines.join('\n')) as JSONSchema6
     const enumPaths = findEnumProperties(generatedSchema).map(({ path }) => path)
-    return source.sourceAdapter.schema ?? removeAllEnumAtPath(generatedSchema, enumPaths)
+    return removeAllEnumAtPath(generatedSchema, enumPaths)
 }
 
 const isObjectTypeSlugConflict = (error: unknown) => {
@@ -57,12 +63,14 @@ export const createImportAllTypeCreationAdapter = ({
     schema,
     token,
     signal,
+    onResolved,
 }: {
-    source: ImportAllPlanSource
-    plan: ImportAllSourcePlan
+    source: TypeCreationSource
+    plan: TypeCreationPlan
     schema?: JSONSchema6
     token: string
     signal: AbortSignal
+    onResolved?: (objectType: IObjectType, defaultSchema: IObjectSchema) => void
 }): Promise<{ objectTypeUuid: string; schema: JSONSchema6 }> => {
         signal.throwIfAborted()
         const types = await (fetchTypes
@@ -137,6 +145,7 @@ export const createImportAllTypeCreationAdapter = ({
             throw new Error(`Could not resolve the default schema for object type ${source.type}.`)
         }
 
+        onResolved?.(objectType, defaultSchema)
         return {
             objectTypeUuid: objectType.uuid,
             schema: resolvedSchema ?? (defaultSchema.json_schema as JSONSchema6),

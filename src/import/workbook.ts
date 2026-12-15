@@ -1,5 +1,6 @@
 import readXlsxFile, { type Sheet, type SheetData } from 'read-excel-file/universal'
 import { parseCSV, type ParsedCSV } from '@/lib/csv'
+import type { JSONSchema6 } from 'json-schema'
 import type { ImportRelationshipRule } from './types'
 
 export type ParsedWorkbookSheet = {
@@ -7,6 +8,7 @@ export type ParsedWorkbookSheet = {
     text: string
     parsed: ParsedCSV
     objectTypeSlug?: string
+    embeddedSchema?: JSONSchema6
     schemaUuid?: string
     schemaVersion?: string
     parentWorksheet?: string
@@ -526,8 +528,37 @@ export const composeWorkbookByTabLookups = (
             }
         }
     }
+    const embeddedSchemas = new Map<string, JSONSchema6>()
+    const schemaSheet = sheetsByName.get('_schemas')
+    if (explicit && schemaSheet) {
+        const chunksByType = new Map<string, string[]>()
+        const entries = rowsForMetadata(schemaSheet, ['object', 'jsonChunk'], (row) => ({
+            object: rowText(row, 'object'),
+            chunk: rowText(row, 'jsonChunk'),
+        }), '_schemas')
+        for (const { object, chunk } of entries) {
+            if (!roots.some((root) => root.object === object)) {
+                throw new Error(`The workbook schema metadata references an unknown object type ${object}.`)
+            }
+            const chunks = chunksByType.get(object) ?? []
+            const text: unknown = JSON.parse(chunk)
+            if (typeof text !== 'string') throw new Error(`Invalid schema metadata for ${object}.`)
+            chunks.push(text)
+            chunksByType.set(object, chunks)
+        }
+        for (const [object, chunks] of chunksByType) {
+            const schema: unknown = JSON.parse(chunks.join(''))
+            if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+                throw new Error(`Invalid schema metadata for ${object}.`)
+            }
+            embeddedSchemas.set(object, schema as JSONSchema6)
+        }
+    }
+
     return roots.map((root) => {
         const source = composeWorkbookSource(root, tabs, lookups, sheetsByName, fieldMappings)
+        const embeddedSchema = embeddedSchemas.get(root.object)
+        if (embeddedSchema) source.embeddedSchema = embeddedSchema
         if (!fieldMappings) return source
         const documentLookups = lookups.filter(({ childTab, parentTab }) =>
             childTab === root.tab && roots.some(({ tab }) => tab === parentTab)

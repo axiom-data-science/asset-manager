@@ -9,6 +9,7 @@ import {
     parseWorkbook,
     parseWorkbookFile,
 } from './workbook'
+import { createWorkbookTemplateSheets, writeWorkbookTemplate } from './workbook_template'
 import { selectWorkbookSheets } from './workbook_selection'
 import {
     createCSVMappingFixture,
@@ -680,5 +681,92 @@ describe('selectWorkbookSheets', () => {
         expect(selectWorkbookSheets(sheets, new Set(['Deployments']))).toEqual([sheets[1]])
         expect(selectWorkbookSheets(sheets, new Set())).toEqual([])
         expect(selectWorkbookSheets(sheets, new Set(['Deployments', 'Sites']))).toEqual(sheets)
+    })
+})
+
+describe('explicit workbook column mappings', () => {
+    it('maps friendly headings and joins on differently named workbook-only columns', () => {
+        const sheets = [
+            createSheet('Survey intake', ['Survey ID', 'Survey name'], [['S1', 'Coastal survey']]),
+            createSheet('Team members', ['Related survey', 'Full name'], [['S1', 'Morgan']]),
+            createSheet('_tabs', ['tab', 'object', 'path', 'sourceMapping', 'valueField'], [
+                ['Survey intake', 'survey', '', 'survey', ''],
+                ['Team members', 'survey', 'contributors[]', 'survey', ''],
+            ]),
+            createSheet('_lookups', ['childTab', 'parentTab', 'parentField', 'childField'], [
+                ['Team members', 'Survey intake', 'Survey ID', 'Related survey'],
+            ]),
+            createSheet('_fields', ['tab', 'heading', 'field'], [
+                ['Survey intake', 'Survey ID', ''],
+                ['Survey intake', 'Survey name', 'surveyName'],
+                ['Team members', 'Related survey', ''],
+                ['Team members', 'Full name', 'name'],
+            ]),
+        ]
+
+        expect(composeWorkbookByTabLookups(sheets)).toEqual([
+            expect.objectContaining({
+                objectTypeSlug: 'survey',
+                parsed: expect.objectContaining({
+                    data: [{ surveyName: 'Coastal survey', 'contributors[].name': 'Morgan' }],
+                }),
+            }),
+        ])
+    })
+})
+
+it('round-trips a generated schema workbook through XLSX parsing and nested composition', async () => {
+    const template = createWorkbookTemplateSheets('survey', 'schema-1', {
+        type: 'object',
+        properties: {
+            name: { type: 'string', title: 'Survey name' },
+            members: {
+                type: 'array',
+                items: { type: 'object', properties: { name: { type: 'string', title: 'Full name' } } },
+            },
+        },
+    })
+    template[0].rows.push(['S1', 'Coastal survey'])
+    template[1].rows.push(['S1', 'M1', 'Morgan'], ['S1', 'M2', 'Cameron'])
+    const bytes = writeWorkbookTemplate(template)
+    const sheets = await parseWorkbook(new Uint8Array(bytes).buffer)
+    expect(composeWorkbookByTabLookups(sheets)).toEqual([
+        expect.objectContaining({
+            objectTypeSlug: 'survey',
+            schemaUuid: 'schema-1',
+            parsed: expect.objectContaining({
+                data: [{ name: 'Coastal survey', 'members[].name': '["Morgan","Cameron"]' }],
+            }),
+        }),
+    ])
+})
+
+it('turns an explicit root-to-root lookup into a document relationship rule', () => {
+    const sheets = [
+        createSheet('Surveys', ['Survey name'], [['Coastal']]),
+        createSheet('Stations', ['Survey reference', 'Station name'], [['Coastal', 'North']]),
+        createSheet('_tabs', ['tab', 'object', 'path', 'sourceMapping', 'valueField'], [
+            ['Surveys', 'survey', '', 'surveys', ''],
+            ['Stations', 'station', '', 'stations', ''],
+        ]),
+        createSheet('_fields', ['tab', 'heading', 'field'], [
+            ['Surveys', 'Survey name', 'name'],
+            ['Stations', 'Survey reference', 'survey'],
+            ['Stations', 'Station name', 'name'],
+        ]),
+        createSheet('_lookups', ['childTab', 'parentTab', 'parentField', 'childField', 'predicate'], [
+            ['Stations', 'Surveys', 'Survey name', 'Survey reference', 'has_parent'],
+        ]),
+    ]
+
+    expect(composeWorkbookByTabLookups(sheets)[1]).toMatchObject({
+        parentWorksheet: 'Surveys',
+        relationshipRule: {
+            parentObjectTypeSlug: 'survey',
+            childObjectTypeSlug: 'station',
+            parentMatchField: 'name',
+            childMatchField: 'survey',
+            predicate: 'has_parent',
+        },
     })
 })

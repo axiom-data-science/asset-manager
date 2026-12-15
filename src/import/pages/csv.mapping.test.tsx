@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider, createStore } from 'jotai'
 import { MemoryRouter } from 'react-router-dom'
 import * as workbookModule from '../workbook'
+import { createWorkbookTemplateSheets, writeWorkbookTemplate } from '../workbook_template'
 import { CSVMappingFixtureView } from '../testing/CSVMappingFixtureView'
 import CSVImportPage from './csv'
 import type { CSVImportViewConfig } from './csv'
@@ -700,6 +701,44 @@ describe('CSV mapping editor fixture', () => {
         expect(testPorts.postDocument).toHaveBeenCalledTimes(postDocumentCallsBefore)
         expect(testPorts.patchDocument).toHaveBeenCalledTimes(patchDocumentCallsBefore)
         expect(testPorts.postRelationship).toHaveBeenCalledTimes(relationshipCallsBefore)
+    })
+
+    it('imports a completed schema template through the generic workflow without manual mapping', async () => {
+        const fixtureType = createCSVMappingFixture().contextState.object_type[0]
+        const schema = {
+            type: 'object',
+            properties: {
+                display_name: { type: 'string', title: 'Site code' },
+                water_depth: { type: 'number', title: 'Water depth' },
+                active: { type: 'boolean', title: 'Active' },
+            },
+            required: ['display_name'],
+        } as const
+        const mutableSchema = { ...schema, required: [...schema.required] }
+        const { user } = mountProductionCSVPage(mutableSchema, {
+            viewConfig: { mapping: 'required', relationships: 'user-configured' },
+        })
+        const sheets = createWorkbookTemplateSheets(fixtureType.slug, '', mutableSchema)
+        sheets[0].rows.push(['S1', '0042', '12.5', 'TRUE'])
+        const bytes = new Uint8Array(writeWorkbookTemplate(sheets))
+        const writesBefore = testPorts.postDocument.mock.calls.length
+
+        await user.click(screen.getByRole('button', { name: 'Excel workbook (.xlsx)' }))
+        await user.upload(screen.getByLabelText('Choose Excel workbook'), new File([bytes], 'template.xlsx', {
+            type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        }))
+        await screen.findByRole('checkbox', { name: 'Records' })
+        await user.click(screen.getByRole('button', { name: 'Add 1 selected sheets' }))
+        await user.click(screen.getByRole('button', { name: /Map fields/ }))
+        await user.click(screen.getByRole('button', { name: 'Continue to import' }))
+        const importButton = await screen.findByRole('button', { name: 'Import 1 records' }) as HTMLButtonElement
+        await waitFor(() => expect(importButton.disabled).toBe(false))
+        expect(testPorts.postDocument).toHaveBeenCalledTimes(writesBefore)
+        await user.click(importButton)
+        await waitFor(() => expect(testPorts.postDocument).toHaveBeenCalledTimes(writesBefore + 1))
+        expect(testPorts.postDocument).toHaveBeenLastCalledWith(expect.objectContaining({
+            document: expect.objectContaining({ data: { display_name: '0042', water_depth: 12.5, active: true } }),
+        }))
     })
 
     it('imports the selected workbook sheet through the legacy CSV control', async () => {

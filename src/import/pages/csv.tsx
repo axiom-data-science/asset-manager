@@ -1191,6 +1191,7 @@ const CSVImportPage = ({
   const [activeWizardStep, setActiveWizardStep] = useState<'upload' | 'mapping' | 'import'>(
     'upload'
   )
+  const [templateTypeSlug, setTemplateTypeSlug] = useState('')
   const [uploadFormat, setUploadFormat] = useState<'csv' | 'xlsx'>()
   const [uploadMultipleFiles, setUploadMultipleFiles] = useState(false)
   const [schemaChoiceValues, setSchemaChoiceValues] = useState<Record<string, string>>({})
@@ -1881,7 +1882,9 @@ const CSVImportPage = ({
     parsed: ParsedCSV,
     fileName: string,
     configuredSource?: CSVImportSourceConfig,
-    workbookFileName?: string
+    workbookFileName?: string,
+    explicitWorkbookFields = false,
+    workbookRelationshipRule?: ImportRelationshipRule
   ) => {
     setCompletedSourceIds(new Set())
     const sourceConfig = configuredSource ?? resolveCSVImportSourceConfig(effectiveViewConfig, fileName)
@@ -1889,7 +1892,7 @@ const CSVImportPage = ({
       ? schemaChoiceValues[sourceConfig.schemaChoice.key]
       : undefined
     const choiceSource = { config: sourceConfig, schemaChoiceValue }
-    const role = resolveCSVImportSourceRole(effectiveViewConfig, sourceConfig)
+    const role = workbookRelationshipRule ? 'child' : resolveCSVImportSourceRole(effectiveViewConfig, sourceConfig)
     const typeSlug = sourceConfig.typeSlug
     const existingType = contextState.object_type_by_slug[typeSlug]
     const existingSchema = existingType
@@ -1908,23 +1911,26 @@ const CSVImportPage = ({
       sourceConfig.mapping === 'assumed'
         ? { ...inferredMapping, dataColumns: headers }
         : inferredMapping
-    if (workbookFileName && viewConfig.workbookComposition === 'tab-lookups') {
+    if (explicitWorkbookFields || (workbookFileName && viewConfig.workbookComposition === 'tab-lookups')) {
       mapping.omitEmptyValues = true
     }
-    mapping.fieldMappings = Object.fromEntries(
-      Object.entries(inferCSVSchemaFieldMappings(
-        mapping.dataColumns ?? [],
-        mappingSchema,
-        branchSelections
-      )).filter(([, fieldPath]) => fieldPath !== sourceConfig.schemaChoice?.valuePath)
-    )
+    if (explicitWorkbookFields) mapping.useSchemaCellTypes = true
+    mapping.fieldMappings = explicitWorkbookFields
+      ? Object.fromEntries(headers.map((header) => [header, header]))
+      : Object.fromEntries(
+          Object.entries(inferCSVSchemaFieldMappings(
+            mapping.dataColumns ?? [],
+            mappingSchema,
+            branchSelections
+          )).filter(([, fieldPath]) => fieldPath !== sourceConfig.schemaChoice?.valuePath)
+        )
     const adapter = createCSVImportAdapter({
       id: sourceId,
       label: csvFileNameToTypeLabel(fileName),
       text: fileData,
       mapping,
       relationshipFields: sourceConfig.relationshipFields ?? [],
-      relationshipRules: viewConfig.relationshipRules,
+      relationshipRules: workbookRelationshipRule ? [workbookRelationshipRule] : viewConfig.relationshipRules,
       arrayTarget: sourceConfig.arrayTarget,
       fixedFields: getCSVSourceFixedFields(choiceSource),
       fieldMappings: sourceConfig.arrayTarget ? undefined : existingType?.data?.field_mappings,
@@ -1947,7 +1953,7 @@ const CSVImportPage = ({
       parsed,
       mapping,
       relationshipFields: sourceConfig.relationshipFields ?? [],
-      relationshipRule: undefined,
+      relationshipRule: workbookRelationshipRule,
       adapter,
       startAtImport: false,
     }
@@ -1974,9 +1980,25 @@ const CSVImportPage = ({
       const { parseWorkbookFile } = await import('../workbook')
       const parsedSheets = await parseWorkbookFile(file)
       const sheets =
-        viewConfig.workbookComposition === 'tab-lookups'
+        viewConfig.workbookComposition === 'tab-lookups' || parsedSheets.some(({ name }) => name === '_fields' || name === '_workbook')
           ? composeWorkbookByTabLookups(parsedSheets)
           : parsedSheets
+      for (const { name, parsed, objectTypeSlug, schemaUuid, schemaVersion } of sheets) {
+        if (!objectTypeSlug) continue
+        const objectType = contextState.object_type_by_slug[objectTypeSlug]
+        const schema = objectType && contextState.object_schema_defaults_by_object_type_uuid[objectType.uuid]
+        if (!schema) {
+          throw new Error(`The workbook requires a registered object type and default schema for ${objectTypeSlug}.`)
+        }
+        if ((schemaUuid && schema.uuid !== schemaUuid) || (schemaVersion && String(schema.version) !== schemaVersion)) {
+          throw new Error(`The workbook schema for ${objectTypeSlug} differs from the registered default schema.`)
+        }
+        const paths = new Set(getCSVSchemaFields(schema.json_schema as JSONSchema6).map(({ path }) => path))
+        const unknownFields = parsed.headers.map(({ key }) => key).filter((key) => !paths.has(key))
+        if (unknownFields.length > 0) {
+          throw new Error(`The ${name} worksheet maps to unknown schema fields: ${unknownFields.join(', ')}.`)
+        }
+      }
       if (sheets.length === 0) throw new Error('The workbook has no worksheets with headers.')
       setPendingWorkbook({ fileName: file.name, sheets })
       setActiveWorkbookFileName(file.name)
@@ -2001,7 +2023,11 @@ const CSVImportPage = ({
       viewConfig.workbookComposition === 'tab-lookups'
         ? { ...sourceConfig, schemaChoice: undefined }
         : sourceConfig
+    const declaredType = pendingWorkbook?.sheets.find(({ name }) => name === sheetName)?.objectTypeSlug
     const selectedTypeUuid = selectedWorkbookTypes[sheetName]
+    if (declaredType && selectedTypeUuid === undefined) {
+      return { ...workbookSourceConfig, typeSlug: declaredType, typeKnown: true, mapping: 'assumed' }
+    }
     if (selectedTypeUuid === undefined) return workbookSourceConfig
     const selectedType = selectedTypeUuid
       ? contextState.object_type_by_uuid[selectedTypeUuid]
@@ -2025,16 +2051,47 @@ const CSVImportPage = ({
     (left, right) => left.label.localeCompare(right.label)
   )
 
+  const downloadWorkbookTemplate = async () => {
+    const objectType = contextState.object_type_by_slug[templateTypeSlug]
+    const schema = objectType && contextState.object_schema_defaults_by_object_type_uuid[objectType.uuid]
+    if (!schema) return
+    try {
+      setLoadError(undefined)
+      const { createWorkbookTemplateSheets, writeWorkbookTemplate } = await import('../workbook_template')
+      const sheets = createWorkbookTemplateSheets(templateTypeSlug, schema.uuid, schema.json_schema as JSONSchema6, schema.version)
+      const bytes = writeWorkbookTemplate(sheets)
+      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${templateTypeSlug}-template.xlsx`
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (error) {
+      setLoadError(formatCSVRecordsError(error))
+    }
+  }
+
   const addSelectedWorkbookSheets = () => {
     if (!pendingWorkbook) return
-    for (const sheet of selectWorkbookSheets(pendingWorkbook.sheets, selectedWorkbookSheets)) {
+    const sheets = selectWorkbookSheets(pendingWorkbook.sheets, selectedWorkbookSheets)
+    const missingParent = sheets.find(({ parentWorksheet }) => parentWorksheet && !selectedWorkbookSheets.has(parentWorksheet))
+    if (missingParent) {
+      setLoadError(`Select ${missingParent.parentWorksheet} to import its child worksheet ${missingParent.name}.`)
+      return
+    }
+    setLoadError(undefined)
+    for (const sheet of sheets) {
       const sheetFileName = `${sheet.name}.csv`
       addSource(
         sheet.text,
         sheet.parsed,
         sheetFileName,
         resolveWorkbookSheetSourceConfig(sheet.name),
-        pendingWorkbook.fileName
+        pendingWorkbook.fileName,
+        Boolean(sheet.objectTypeSlug),
+        sheet.relationshipRule
       )
     }
     setActiveWorkbookFileName(pendingWorkbook.fileName)
@@ -2573,6 +2630,27 @@ const CSVImportPage = ({
               </Button>
             </div>
             {uploadFormat === 'xlsx' && (
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="grid gap-1 text-sm">
+                  Template schema
+                  <select
+                    className="rounded-md border bg-background px-2 py-1.5"
+                    value={templateTypeSlug}
+                    onChange={(event) => setTemplateTypeSlug(event.target.value)}
+                  >
+                    <option value="">Select a schema</option>
+                    {availableObjectTypes.flatMap((objectType) => {
+                      const schema = contextState.object_schema_defaults_by_object_type_uuid[objectType.uuid]
+                      return schema ? [<option key={objectType.uuid} value={objectType.slug}>{objectType.label}</option>] : []
+                    })}
+                  </select>
+                </label>
+                <Button variant="outline" disabled={!templateTypeSlug} onClick={() => void downloadWorkbookTemplate()}>
+                  Download workbook template
+                </Button>
+              </div>
+            )}
+            {uploadFormat === 'xlsx' && (
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3 pb-4">
                 <div className="flex min-w-0 items-center gap-3">
                   <Button
@@ -2853,6 +2931,7 @@ const CSVImportPage = ({
                                           className="h-8 w-auto max-w-80 border bg-white px-1 text-xs"
                                           aria-label={`Assumed type for ${sheet.name}`}
                                           value={assumedTypeUuid}
+                                          disabled={Boolean(sheet.objectTypeSlug)}
                                           onChange={(event) =>
                                             setSelectedWorkbookTypes((current) => ({
                                               ...current,

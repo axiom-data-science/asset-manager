@@ -1,5 +1,26 @@
 # Import Refactor Handoff
 
+## Schema-based workbook templates
+
+From the generic CSV import page, choose **Excel workbook (.xlsx)** and select a
+schema to download a blank template. Upload the completed template on the same
+page and add its record sheet. Separate worksheets contribute items to nested
+arrays. Workbook-only ID columns join these sheets and are omitted from data.
+
+- `_workbook` declares format version 1.
+- `_tabs` names each worksheet, its object type slug, source grouping, and schema
+  path. The template records the registered default schema UUID and version.
+- `_fields` maps each visible heading to a field relative to its worksheet
+  path. A blank field marks a workbook-only column.
+- `_lookups` names worksheet columns to join. A root-to-root lookup uses two
+  mapped schema fields and a relationship predicate. The importer supports one
+  document parent rule per child worksheet. Both roots must be selected.
+
+The template download covers one registered default schema. Multi-type
+workbooks can declare their own document lookups. The existing PAM route still
+accepts the original workbook metadata and supplies its configured document
+relationships.
+
 ## PAM schema-aligned workbook import (2026-12-01)
 
 - The user-provided live schemas retain the project/site hierarchy, but

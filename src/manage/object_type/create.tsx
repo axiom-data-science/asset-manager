@@ -256,7 +256,7 @@ const CreateObjectTypeForm = ({
                   value={createDefaultSchema}
                   onChange={(checked) => {
                     setCreateDefaultSchema(checked)
-                    setFormValue((prev) => ({ ...prev, create_default_schema: checked }))
+                    //setFormValue((prev) => ({ ...prev, create_default_schema: checked }))
                   }}
                 />
                 {createDefaultSchema && (

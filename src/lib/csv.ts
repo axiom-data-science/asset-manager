@@ -172,7 +172,7 @@ const toUniqueHeaders = (headerRow: string[]): string[] => {
   })
 }
 
-export const parseCSV = (text: string): ParsedCSV => {
+export const parseCSV = (text: string, inferNumbers = true): ParsedCSV => {
   if (typeof text !== 'string') {
     throw new Error('Expected text to be a string')
   }
@@ -210,7 +210,7 @@ export const parseCSV = (text: string): ParsedCSV => {
 
     headers.forEach((header, index) => {
       const rawValue = (row[index] ?? '').trim()
-      if (header.type === 'float' && rawValue !== '' && isNumericValue(rawValue)) {
+      if (inferNumbers && header.type === 'float' && rawValue !== '' && isNumericValue(rawValue)) {
         record[header.key] = Number(rawValue)
       } else {
         record[header.key] = rawValue

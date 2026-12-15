@@ -1,10 +1,16 @@
 import readXlsxFile, { type Sheet, type SheetData } from 'read-excel-file/universal'
 import { parseCSV, type ParsedCSV } from '@/lib/csv'
+import type { ImportRelationshipRule } from './types'
 
 export type ParsedWorkbookSheet = {
     name: string
     text: string
     parsed: ParsedCSV
+    objectTypeSlug?: string
+    schemaUuid?: string
+    schemaVersion?: string
+    parentWorksheet?: string
+    relationshipRule?: ImportRelationshipRule
 }
 
 type WorkbookTabMapping = {
@@ -13,6 +19,8 @@ type WorkbookTabMapping = {
     path: string
     sourceMapping: string
     valueField: string
+    schemaUuid: string
+    schemaVersion: string
 }
 
 type WorkbookLookup = {
@@ -20,6 +28,7 @@ type WorkbookLookup = {
     parentTab: string
     parentField: string
     childField: string
+    predicate: string
 }
 
 const serializeCell = (value: SheetData[number][number]): string => {
@@ -36,7 +45,7 @@ const worksheetToCSV = (rows: SheetData): string =>
 export const convertWorkbookSheets = (sheets: Sheet[]): ParsedWorkbookSheet[] =>
     sheets.flatMap(({ sheet: name, data }) => {
         const text = worksheetToCSV(data)
-        const parsed = parseCSV(text)
+        const parsed = parseCSV(text, !sheets.some(({ sheet }) => sheet === '_fields'))
         return parsed.headers.length > 0 ? [{ name, text, parsed }] : []
     })
 
@@ -119,7 +128,8 @@ const composeWorkbookSource = (
     rootTab: WorkbookTabMapping,
     tabs: WorkbookTabMapping[],
     lookups: WorkbookLookup[],
-    sheetsByName: Map<string, ParsedWorkbookSheet>
+    sheetsByName: Map<string, ParsedWorkbookSheet>,
+    fieldMappings?: Map<string, Map<string, string>>
 ): ParsedWorkbookSheet => {
     const rootSheet = sheetsByName.get(rootTab.tab)
     if (!rootSheet) throw new Error(`The workbook is missing the ${rootTab.tab} source sheet.`)
@@ -164,10 +174,14 @@ const composeWorkbookSource = (
         return [...matches]
     }
 
+    const dataField = (tab: string, heading: string, excluded = false) =>
+        fieldMappings ? fieldMappings.get(tab)?.get(heading) : excluded ? undefined : heading
+
     const composedRows = rootSheet.parsed.data.map((rootRow) => {
         const outputRow = new Map<string, string | number>()
         Object.entries(rootRow).forEach(([field, value]) => {
-            if (workbookRowHasData(value)) outputRow.set(field, value)
+            const destination = dataField(rootTab.tab, field)
+            if (destination && workbookRowHasData(value)) outputRow.set(destination, value)
         })
 
         for (const tab of sourceTabs) {
@@ -264,6 +278,18 @@ const composeWorkbookSource = (
                         group.push(row)
                         groups.set(ancestor, group)
                     }
+                    if (fieldMappings) {
+                        const ancestorTab = ancestorTabs[ancestorIndex].tab
+                        const parentTab = ancestorTabs[ancestorIndex - 1]?.tab ?? rootTab.tab
+                        const parentRow = ancestorIndex === 0 ? rootRow : ancestorRowsByChild.get(rows[0])?.[ancestorIndex - 1]
+                        const ancestorRows = sheetsByName.get(ancestorTab)?.parsed.data ?? []
+                        return ancestorRows
+                            .filter((ancestor) => parentRow !== undefined && linkedAncestorRows(ancestorTab, ancestor, parentTab).includes(parentRow))
+                            .map((ancestor) => {
+                                const group = groups.get(ancestor)
+                                return group ? nestedValuesForField(group, field, ancestorIndex + 1) : []
+                            })
+                    }
                     return [...groups.values()].map((group) =>
                         nestedValuesForField(group, field, ancestorIndex + 1)
                     )
@@ -291,8 +317,9 @@ const composeWorkbookSource = (
                 )
                 const dataFields = new Set(matchingRows.flatMap((row) => Object.keys(row)))
                 for (const field of dataFields) {
-                    if (relationshipFields.has(field) || workbookIdentityFields.has(field)) continue
-                    const path = `${tab.path}.${field}`
+                    const destination = dataField(tab.tab, field, relationshipFields.has(field) || workbookIdentityFields.has(field))
+                    if (!destination) continue
+                    const path = `${tab.path}.${destination}`
                     setArrayValue(path, nestedValuesForField(matchingRows, field))
                 }
                 continue
@@ -303,13 +330,6 @@ const composeWorkbookSource = (
                 const relationshipFields = new Set(
                     childLookups.map(({ childField }) => childField)
                 )
-                const dataFields = Object.entries(childRow).filter(
-                    ([field, value]) =>
-                        !relationshipFields.has(field) &&
-                        !workbookIdentityFields.has(field) &&
-                        workbookRowHasData(value)
-                )
-
                 if (tab.valueField) {
                     const value = childRow[tab.valueField]
                     if (value !== undefined && workbookRowHasData(value)) {
@@ -323,8 +343,10 @@ const composeWorkbookSource = (
                     continue
                 }
 
-                for (const [field, value] of dataFields) {
-                    const path = tab.path ? `${tab.path}.${field}` : field
+                for (const [field, value] of Object.entries(childRow)) {
+                    const destination = dataField(tab.tab, field, relationshipFields.has(field) || workbookIdentityFields.has(field))
+                    if (!destination || !workbookRowHasData(value)) continue
+                    const path = tab.path ? `${tab.path}.${destination}` : destination
                     if (outputRow.has(path)) {
                         throw new Error(
                             `Multiple workbook values map to ${path} for ${rootTab.object} "${rowText(rootRow, 'project') || rowText(rootRow, 'deploymentTitle')}".`
@@ -338,15 +360,21 @@ const composeWorkbookSource = (
         return outputRow
     })
 
-    const headers = [...new Set(composedRows.flatMap((row) => [...row.keys()]))]
+    const declaredHeaders = fieldMappings ? sourceTabs.flatMap(({ tab, path, valueField }) =>
+        valueField ? [path] : [...(fieldMappings.get(tab)?.values() ?? [])]
+            .filter(Boolean)
+            .map((field) => path ? `${path}.${field}` : field)
+    ) : []
+    const headers = [...new Set([...declaredHeaders, ...composedRows.flatMap((row) => [...row.keys()])])]
     const text = worksheetToCSV([
         headers,
         ...composedRows.map((row) => headers.map((header) => row.get(header) ?? '')),
     ])
     return {
-        name: rootTab.object,
+        name: fieldMappings ? rootTab.tab : rootTab.object,
         text,
-        parsed: parseCSV(text),
+        parsed: parseCSV(text, !fieldMappings),
+        ...(fieldMappings && { objectTypeSlug: rootTab.object, schemaUuid: rootTab.schemaUuid || undefined, schemaVersion: rootTab.schemaVersion || undefined }),
     }
 }
 
@@ -354,11 +382,23 @@ export const composeWorkbookByTabLookups = (
     sheets: ParsedWorkbookSheet[]
 ): ParsedWorkbookSheet[] => {
     const sheetsByName = new Map(sheets.map((sheet) => [sheet.name, sheet]))
+    const explicit = sheetsByName.has('_fields')
+    if (sheetsByName.has('_workbook')) {
+        const versions = rowsForMetadata(
+            sheetsByName.get('_workbook'), ['version'], (row) => rowText(row, 'version'), '_workbook'
+        )
+        if (versions.length !== 1 || versions[0] !== '1' || !explicit) {
+            throw new Error('Workbook format version 1 requires one version row and a _fields sheet.')
+        }
+    }
     const tabs = rowsForMetadata(
         sheetsByName.get('_tabs'),
         ['tab', 'object', 'path', 'sourceMapping', 'valueField'],
         (row): WorkbookTabMapping | undefined => {
             const tab = rowText(row, 'tab')
+            if (explicit && (!tab || !rowText(row, 'object'))) {
+                throw new Error('Each _tabs row must declare a worksheet and object type.')
+            }
             if (!tab) return undefined
             return {
                 tab,
@@ -366,6 +406,8 @@ export const composeWorkbookByTabLookups = (
                 path: rowText(row, 'path'),
                 sourceMapping: rowText(row, 'sourceMapping'),
                 valueField: rowText(row, 'valueField'),
+                schemaUuid: rowText(row, 'schemaUuid'),
+                schemaVersion: rowText(row, 'schemaVersion'),
             }
         },
         '_tabs'
@@ -378,14 +420,18 @@ export const composeWorkbookByTabLookups = (
             const parentTab = rowText(row, 'parentTab')
             const parentField = rowText(row, 'parentField')
             const childField = rowText(row, 'childField')
+            if (explicit && !(childTab && parentTab && parentField && childField)) {
+                throw new Error('Each _lookups row must declare both worksheets and column headings.')
+            }
             return childTab && parentTab && parentField && childField
-                ? { childTab, parentTab, parentField, childField }
+                ? { childTab, parentTab, parentField, childField, predicate: rowText(row, 'predicate') }
                 : undefined
         },
         '_lookups'
     )
 
     const tabNames = new Set(tabs.map(({ tab }) => tab))
+    if (tabNames.size !== tabs.length) throw new Error('The workbook _tabs metadata repeats a worksheet.')
     const missingSheets = tabs
         .map(({ tab }) => tab)
         .filter((tab) => !sheetsByName.has(tab))
@@ -401,6 +447,21 @@ export const composeWorkbookByTabLookups = (
         throw new Error(
             `The workbook lookup metadata references unknown tabs: ${[...new Set(unknownLookupTabs)].join(', ')}.`
         )
+    }
+
+    const validateHeading = (tab: string, heading: string) => {
+        if (!sheetsByName.get(tab)?.parsed.headers.some(({ key }) => key === heading)) {
+            throw new Error(`The workbook metadata references an unknown column ${tab}.${heading}.`)
+        }
+    }
+    if (explicit) {
+        for (const { parentTab, childTab, parentField, childField } of lookups) {
+            validateHeading(parentTab, parentField)
+            validateHeading(childTab, childField)
+        }
+        for (const { tab, valueField } of tabs) {
+            if (valueField) validateHeading(tab, valueField)
+        }
     }
 
     const roots = tabs.filter(({ path }) => path === '')
@@ -437,5 +498,61 @@ export const composeWorkbookByTabLookups = (
             }
         }
     }
-    return roots.map((root) => composeWorkbookSource(root, tabs, lookups, sheetsByName))
+    const fieldsSheet = sheetsByName.get('_fields')
+    const fieldMappings = fieldsSheet && new Map<string, Map<string, string>>(
+        tabs.map(({ tab }) => [tab, new Map()])
+    )
+    if (fieldMappings) {
+        const fields = rowsForMetadata(fieldsSheet, ['tab', 'heading', 'field'], (row) => ({
+            tab: rowText(row, 'tab'),
+            heading: rowText(row, 'heading'),
+            field: rowText(row, 'field'),
+        }), '_fields')
+        for (const { tab, heading, field } of fields) {
+            const columns = fieldMappings.get(tab)
+            if (!columns || !sheetsByName.get(tab)?.parsed.headers.some(({ key }) => key === heading)) {
+                throw new Error(`The workbook _fields metadata references an unknown column ${tab}.${heading}.`)
+            }
+            if (columns.has(heading) || (field && [...columns.values()].includes(field))) {
+                throw new Error(`The workbook _fields metadata repeats a heading or destination for ${tab}.${heading}.`)
+            }
+            columns.set(heading, field)
+        }
+        for (const { tab, valueField } of tabs) {
+            for (const { key } of sheetsByName.get(tab)?.parsed.headers ?? []) {
+                if (!fieldMappings.get(tab)?.has(key) && key !== valueField) {
+                    throw new Error(`The workbook _fields metadata is missing a mapping for ${tab}.${key}.`)
+                }
+            }
+        }
+    }
+    return roots.map((root) => {
+        const source = composeWorkbookSource(root, tabs, lookups, sheetsByName, fieldMappings)
+        if (!fieldMappings) return source
+        const documentLookups = lookups.filter(({ childTab, parentTab }) =>
+            childTab === root.tab && roots.some(({ tab }) => tab === parentTab)
+        )
+        if (documentLookups.length === 0) return source
+        if (documentLookups.length > 1) {
+            throw new Error(`The ${root.tab} worksheet can declare one document parent lookup.`)
+        }
+        const lookup = documentLookups[0]
+        const parent = roots.find(({ tab }) => tab === lookup.parentTab)!
+        const parentMatchField = fieldMappings.get(parent.tab)?.get(lookup.parentField)
+        const childMatchField = fieldMappings.get(root.tab)?.get(lookup.childField)
+        if (!parentMatchField || !childMatchField || !lookup.predicate || parent.object === root.object) {
+            throw new Error(`The ${root.tab} document lookup needs mapped schema fields, a predicate, and a different parent type.`)
+        }
+        return {
+            ...source,
+            parentWorksheet: parent.tab,
+            relationshipRule: {
+                parentObjectTypeSlug: parent.object,
+                childObjectTypeSlug: root.object,
+                parentMatchField,
+                childMatchField,
+                predicate: lookup.predicate,
+            },
+        }
+    })
 }

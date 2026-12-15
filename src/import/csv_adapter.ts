@@ -18,6 +18,7 @@ export type CSVImportMapping = {
   ignoredColumns?: string[]
   fieldMappings?: Record<string, string>
   omitEmptyValues?: boolean
+  useSchemaCellTypes?: boolean
 }
 
 export type CSVSchemaField = {
@@ -27,7 +28,7 @@ export type CSVSchemaField = {
   required: boolean
 }
 
-const resolveLocalSchemaRefs = (
+export const resolveLocalSchemaRefs = (
   schema: unknown,
   root: unknown,
   refStack = new Set<string>()
@@ -388,10 +389,21 @@ const setMappedValue = (target: Record<string, unknown>, path: string, value: un
   setMappedValue(nested, segments.join('.'), value)
 }
 
+const coerceWorkbookCell = (value: unknown, schema: JSONSchema6 | undefined): unknown => {
+  if (Array.isArray(value)) return value.map((item) => coerceWorkbookCell(item, schema))
+  if (typeof value !== 'string') return value
+  if (schema?.type === 'boolean' && /^(true|false)$/i.test(value)) return value.toLowerCase() === 'true'
+  if ((schema?.type === 'number' || schema?.type === 'integer') && value && Number.isFinite(Number(value))) {
+    return Number(value)
+  }
+  return value
+}
+
 const mapCSVRowToData = (
   row: Record<string, string | number>,
   mapping: CSVImportMapping,
-  relationshipFields: string[]
+  relationshipFields: string[],
+  schema?: JSONSchema6
 ): Record<string, unknown> => {
   const dataColumns = mapping.dataColumns
   const mappedRoleColumns = [mapping.label, mapping.slug, mapping.externalId, mapping.description]
@@ -408,11 +420,10 @@ const mapCSVRowToData = (
       ) {
         return mappedData
       }
-      setMappedValue(
-        mappedData,
-        mapping.fieldMappings?.[sourceColumn] ?? sourceColumn,
-        sourceValue ?? ''
-      )
+      const path = mapping.fieldMappings?.[sourceColumn] ?? sourceColumn
+      const fieldSchema = schema && getCSVSchemaAtPath(schema, path)
+      const value = fieldSchema && path.includes('[]') ? parseArrayCellValue(sourceValue) : sourceValue
+      setMappedValue(mappedData, path, coerceWorkbookCell(value ?? '', fieldSchema))
       return mappedData
     }, {})
     : columns.size > 0
@@ -457,10 +468,11 @@ const createRecord = (
   mapping: CSVImportMapping,
   relationshipFields: string[],
   fixedFields: Record<string, unknown>,
-  fieldMappings?: IObjectTypeFieldMappings
+  fieldMappings?: IObjectTypeFieldMappings,
+  schema?: JSONSchema6
 ): CanonicalImportRecord => {
   const row = candidate.data as Record<string, string | number>
-  const recordData = mapCSVRowToData(row, mapping, relationshipFields)
+  const recordData = mapCSVRowToData(row, mapping, relationshipFields, schema)
   Object.entries(fixedFields).forEach(([path, value]) => setMappedValue(recordData, path, value))
   const description =
     mappedFieldValue(recordData, fieldMappings?.description) ||
@@ -491,9 +503,12 @@ export const createCSVImportAdapter = ({
   sourceKey,
   schema,
 }: CSVImportAdapterOptions): ImportSourceAdapter => {
+  const cellSchema = mapping.useSchemaCellTypes && schema
+    ? resolveLocalSchemaRefs(schema, schema) as JSONSchema6
+    : undefined
   let parsed: ParsedCSV | undefined
   const getParsed = () => {
-    parsed ??= parseCSV(text)
+    parsed ??= parseCSV(text, !cellSchema)
     return parsed
   }
 
@@ -509,7 +524,7 @@ export const createCSVImportAdapter = ({
         createCandidate(row, index, id, mapping, relationshipFields, fieldMappings)
       ),
     load: async ({ candidate }) =>
-      createRecord(candidate, mapping, relationshipFields, fixedFields, fieldMappings),
+      createRecord(candidate, mapping, relationshipFields, fixedFields, fieldMappings, cellSchema),
   }
 }
 
